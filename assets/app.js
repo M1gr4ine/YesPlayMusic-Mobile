@@ -30,7 +30,7 @@
 
   const state = {
     tab: 'listen',
-    settings: { sourcePreference: 'auto', theme: 'system', uiStyle: 'classic', statusLyrics: true, lyricsTranslation: true },
+    settings: { sourcePreference: 'auto', theme: 'system', uiStyle: 'classic', statusLyrics: true, lyricsTranslation: true, allowSimultaneousPlayback: true },
     account: null,
     qqStatus: null,
     home: { playlists: [], songs: [] },
@@ -835,6 +835,7 @@
     if (['classic', 'material3'].includes(settings.uiStyle)) state.settings.uiStyle = settings.uiStyle;
     if (typeof settings.statusLyrics === 'boolean') state.settings.statusLyrics = settings.statusLyrics;
     if (typeof settings.lyricsTranslation === 'boolean') state.settings.lyricsTranslation = settings.lyricsTranslation;
+    if (typeof settings.allowSimultaneousPlayback === 'boolean') state.settings.allowSimultaneousPlayback = settings.allowSimultaneousPlayback;
     state.searchProvider = state.settings.sourcePreference === 'qq' ? 'qq' : 'netease';
     applyTheme();
   }
@@ -974,6 +975,7 @@
     }
     $$('.source-option').forEach(button => button.setAttribute('aria-checked', String(button.dataset.source === state.settings.sourcePreference)));
     $('#status-lyrics').setAttribute('aria-checked', String(state.settings.statusLyrics !== false));
+    $('#allow-simultaneous-playback').setAttribute('aria-checked', String(state.settings.allowSimultaneousPlayback !== false));
     const qqAuthState = state.qqStatus && typeof state.qqStatus.authState === 'string' ? state.qqStatus.authState : '';
     const qqExpired = qqAuthState === 'expired';
     const qqLoggedIn = !!(state.qqStatus && state.qqStatus.loggedIn) && !qqExpired;
@@ -4706,6 +4708,7 @@
     $$('.theme-picker button[data-theme-choice]').forEach(button => button.addEventListener('click',() => saveSettings({theme:button.dataset.themeChoice})));
     $$('.ui-style-picker button[data-ui-choice]').forEach(button => button.addEventListener('click',() => saveSettings({uiStyle:button.dataset.uiChoice})));
     $('#status-lyrics').addEventListener('click',() => saveSettings({statusLyrics:state.settings.statusLyrics === false}));
+    $('#allow-simultaneous-playback').addEventListener('click',() => saveSettings({allowSimultaneousPlayback:state.settings.allowSimultaneousPlayback === false}));
     installMiniSwipe();
     installTabSwipe();
     installQueueVirtualization();

@@ -50,9 +50,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.IntConsumer;
 
 /** Owns streaming playback and the system media session independently of the Activity. */
 public final class PlaybackService extends MediaBrowserService
@@ -97,6 +99,7 @@ public final class PlaybackService extends MediaBrowserService
     private AudioManager audioManager;
     private AudioAttributes audioAttributes;
     private AudioFocusRequest audioFocusRequest;
+    private AudioModeWatcher audioModeWatcher;
     private MediaSession mediaSession;
     private MediaPlayer player;
     private Track currentTrack;
@@ -116,7 +119,10 @@ public final class PlaybackService extends MediaBrowserService
     private boolean buffering;
     private boolean playWhenReady;
     private boolean focusHeld;
+    private boolean focusRegistered;
     private boolean resumeOnFocusGain;
+    private boolean inSystemCall;
+    private boolean resumeAfterSystemCall;
     private boolean ducked;
     private boolean shuffleEnabled;
     private boolean foregroundStarted;
@@ -154,10 +160,15 @@ public final class PlaybackService extends MediaBrowserService
 
     private final SharedPreferences.OnSharedPreferenceChangeListener settingsListener =
             (prefs, key) -> {
-                if ("statusLyrics".equals(key)) handler.post(() -> {
-                    if (statusLyricsEnabled()) loadLyricsAsync();
-                    syncLyricLine();
-                });
+                if ("statusLyrics".equals(key)) {
+                    handler.post(() -> {
+                        if (destroyed) return;
+                        if (statusLyricsEnabled()) loadLyricsAsync();
+                        syncLyricLine();
+                    });
+                } else if ("allowSimultaneousPlayback".equals(key)) {
+                    handler.post(this::onSimultaneousPlaybackSettingChanged);
+                }
             };
 
     private final Runnable progressTick = new Runnable() {
@@ -278,7 +289,14 @@ public final class PlaybackService extends MediaBrowserService
         mediaSession.setActive(!queue.isEmpty());
         setSessionToken(mediaSession.getSessionToken());
         registerNoisyReceiver();
-        if (audioManager != null) audioManager.registerAudioDeviceCallback(bluetoothReturnCallback, handler);
+        if (audioManager != null) {
+            audioManager.registerAudioDeviceCallback(bluetoothReturnCallback, handler);
+            inSystemCall = currentSystemCallActive();
+            if (Build.VERSION.SDK_INT >= 31) {
+                audioModeWatcher = AudioModeWatcher.register(
+                        audioManager, handler::post, this::handleAudioModeChange);
+            }
+        }
         refreshQueue();
         updateMetadata();
         updatePlaybackState();
@@ -347,10 +365,16 @@ public final class PlaybackService extends MediaBrowserService
     }
 
     @Override public void onAudioFocusChange(int change) {
-        Log.i(TAG, "audio-focus-change=" + change + " playing=" + isPlayerPlaying());
+        Log.i(TAG, "audio-focus-change=" + change + " playing=" + isPlayerPlaying()
+                + " simultaneous=" + allowSimultaneousPlaybackEnabled());
+        if (allowSimultaneousPlaybackEnabled()) {
+            if (focusHeld || focusRegistered || ducked) abandonAudioFocus();
+            return;
+        }
         switch (change) {
             case AudioManager.AUDIOFOCUS_GAIN:
                 focusHeld = true;
+                focusRegistered = true;
                 if (ducked) {
                     ducked = false;
                     applyVolume();
@@ -372,7 +396,7 @@ public final class PlaybackService extends MediaBrowserService
                 }
                 break;
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
-                resumeOnFocusGain = playWhenReady || isPlayerPlaying() || buffering;
+                resumeOnFocusGain = resumeOnFocusGain || playWhenReady || isPlayerPlaying() || buffering;
                 playWhenReady = false;
                 pausePlayerOnly();
                 focusHeld = false;
@@ -413,6 +437,9 @@ public final class PlaybackService extends MediaBrowserService
         writer.println("  positionMs=" + safePosition());
         writer.println("  durationMs=" + safeDuration());
         writer.println("  focusHeld=" + focusHeld);
+        writer.println("  simultaneousPlayback=" + allowSimultaneousPlaybackEnabled());
+        writer.println("  inSystemCall=" + inSystemCall);
+        writer.println("  resumeAfterSystemCall=" + resumeAfterSystemCall);
         writer.println("  foreground=" + foregroundStarted);
         writer.println("  error=" + lastError);
         writer.flush();
@@ -429,6 +456,10 @@ public final class PlaybackService extends MediaBrowserService
         if (noisyReceiverRegistered) {
             try { unregisterReceiver(noisyReceiver); } catch (RuntimeException ignored) { }
             noisyReceiverRegistered = false;
+        }
+        if (audioModeWatcher != null) {
+            audioModeWatcher.unregister();
+            audioModeWatcher = null;
         }
         if (audioManager != null) audioManager.unregisterAudioDeviceCallback(bluetoothReturnCallback);
         releasePlayer();
@@ -514,6 +545,7 @@ public final class PlaybackService extends MediaBrowserService
         clearLyrics();
         releasePlayer();
         abandonAudioFocus();
+        resumeAfterSystemCall = false;
         queue.clear();
         queue.addAll(parsed);
         // The shuffle order is rebuilt around the current song, so select it first.
@@ -579,11 +611,13 @@ public final class PlaybackService extends MediaBrowserService
         if (currentIndex == index && currentTrack != null) {
             if (buffering) {
                 playWhenReady = autoplay;
+                if (!autoplay) resumeAfterSystemCall = false;
                 publishState(event);
                 return;
             }
             if (playerPrepared) {
                 playWhenReady = autoplay;
+                resumeAfterSystemCall = false;
                 if (seekPosition > 0L) seekTo(seekPosition, event);
                 if (autoplay) startPreparedPlayer(event);
                 else publishState(event);
@@ -596,6 +630,7 @@ public final class PlaybackService extends MediaBrowserService
         cancelNetworkTasks();
         releasePlayer();
         noisyPausedAt = 0L;
+        resumeAfterSystemCall = false;
         Track nextTrack = queue.get(index);
         if (currentTrack == null || !trackIdentity(currentTrack).equals(trackIdentity(nextTrack))) clearLyrics();
         currentIndex = index;
@@ -1150,6 +1185,7 @@ public final class PlaybackService extends MediaBrowserService
         playWhenReady = false;
         buffering = false;
         stopped = true;
+        resumeAfterSystemCall = false;
         releasePlayer();
         abandonAudioFocus();
         updatePlaybackState();
@@ -1168,7 +1204,19 @@ public final class PlaybackService extends MediaBrowserService
             else publishState(event);
             return;
         }
-        if (!requestAudioFocus()) {
+        if (allowSimultaneousPlaybackEnabled()) {
+            if (focusHeld || focusRegistered) abandonAudioFocus();
+            if (canObserveAudioMode() && currentSystemCallActive()) {
+                inSystemCall = true;
+                resumeAfterSystemCall = true;
+                playWhenReady = false;
+                buffering = false;
+                updatePlaybackState();
+                updateNotification();
+                publishState("call-active-deferred");
+                return;
+            }
+        } else if (!requestAudioFocus()) {
             if (!resumeOnFocusGain) playWhenReady = false;
             buffering = false;
             updatePlaybackState();
@@ -1246,6 +1294,7 @@ public final class PlaybackService extends MediaBrowserService
         noisyPausedAt = 0L;
         playWhenReady = false;
         resumeOnFocusGain = false;
+        resumeAfterSystemCall = false;
         if (buffering && !playerPrepared && resolverTask != null) {
             playbackGeneration++;
             cancelNetworkTasks();
@@ -1347,6 +1396,7 @@ public final class PlaybackService extends MediaBrowserService
         playWhenReady = false;
         buffering = false;
         stopped = true;
+        resumeAfterSystemCall = false;
         releasePlayer();
         abandonAudioFocus();
         if (mediaSession != null) {
@@ -1385,10 +1435,11 @@ public final class PlaybackService extends MediaBrowserService
     }
 
     private void abandonAudioFocus() {
-        if (audioManager != null && audioFocusRequest != null && focusHeld) {
+        if (audioManager != null && audioFocusRequest != null && (focusHeld || focusRegistered)) {
             audioManager.abandonAudioFocusRequest(audioFocusRequest);
         }
         focusHeld = false;
+        focusRegistered = false;
         resumeOnFocusGain = false;
         ducked = false;
         applyVolume();
@@ -1400,11 +1451,129 @@ public final class PlaybackService extends MediaBrowserService
         int result = audioManager.requestAudioFocus(audioFocusRequest);
         if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             focusHeld = true;
+            focusRegistered = true;
             resumeOnFocusGain = false;
             return true;
         }
-        resumeOnFocusGain = result == AudioManager.AUDIOFOCUS_REQUEST_DELAYED;
+        if (result == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) {
+            focusRegistered = true;
+            resumeOnFocusGain = true;
+            return false;
+        }
+        resumeOnFocusGain = false;
         return false;
+    }
+
+    private boolean allowSimultaneousPlaybackEnabled() {
+        return settingsPrefs == null || settingsPrefs.getBoolean("allowSimultaneousPlayback", true);
+    }
+
+    private boolean canObserveAudioMode() {
+        return audioModeWatcher != null;
+    }
+
+    private boolean currentSystemCallActive() {
+        if (audioManager == null) return false;
+        try {
+            return isSystemCallAudioMode(audioManager.getMode());
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private void handleAudioModeChange(int mode) {
+        if (destroyed) return;
+        boolean wasInCall = inSystemCall;
+        boolean nowInCall = isSystemCallAudioMode(mode);
+        inSystemCall = nowInCall;
+        CallModeAction action = decideCallModeAction(
+                allowSimultaneousPlaybackEnabled(),
+                wasInCall,
+                mode,
+                isPlayerPlaying() || playWhenReady || buffering,
+                resumeAfterSystemCall);
+        Log.i(TAG, "audio-mode-change=" + mode + " call=" + nowInCall + " action=" + action);
+        if (action == CallModeAction.PAUSE_FOR_CALL) {
+            pauseForSystemCall("call-pause");
+        } else if (action == CallModeAction.RESUME_AFTER_CALL) {
+            resumeAfterSystemCall = false;
+            playWhenReady = true;
+            startPreparedPlayer("call-ended");
+        }
+    }
+
+    private void pauseForSystemCall(String event) {
+        resumeAfterSystemCall = true;
+        playWhenReady = false;
+        pausePlayerOnly();
+        buffering = false;
+        updatePlaybackState();
+        updateNotification();
+        publishState(event);
+    }
+
+    private void onSimultaneousPlaybackSettingChanged() {
+        if (destroyed) return;
+        boolean simultaneous = allowSimultaneousPlaybackEnabled();
+        Log.i(TAG, "simultaneous-playback-changed enabled=" + simultaneous
+                + " playing=" + isPlayerPlaying() + " focusHeld=" + focusHeld);
+        if (simultaneous) {
+            boolean callActive = canObserveAudioMode() && currentSystemCallActive();
+            inSystemCall = callActive;
+            if (resumeOnFocusGain && callActive) {
+                resumeAfterSystemCall = true;
+            }
+            abandonAudioFocus();
+            if (callActive && (isPlayerPlaying() || playWhenReady || buffering)) {
+                pauseForSystemCall("call-pause");
+            }
+            return;
+        }
+        boolean pendingCallResume = resumeAfterSystemCall;
+        resumeAfterSystemCall = false;
+        if (isPlayerPlaying()) {
+            if (!requestAudioFocus()) {
+                playWhenReady = false;
+                pausePlayerOnly();
+                buffering = false;
+                updatePlaybackState();
+                updateNotification();
+                publishState("audio-focus-not-granted");
+            }
+        } else if (pendingCallResume) {
+            if (requestAudioFocus()) {
+                playWhenReady = true;
+                startPreparedPlayer("call-ended");
+            }
+        }
+    }
+
+    enum CallModeAction {
+        NONE,
+        PAUSE_FOR_CALL,
+        RESUME_AFTER_CALL
+    }
+
+    /** Only cellular/system call audio modes pause simultaneous playback; game voice chat (MODE_IN_COMMUNICATION) does not. */
+    static boolean isSystemCallAudioMode(int mode) {
+        return mode == AudioManager.MODE_RINGTONE
+                || mode == AudioManager.MODE_IN_CALL
+                || mode == AudioManager.MODE_CALL_SCREENING
+                || mode == AudioManager.MODE_CALL_REDIRECT;
+    }
+
+    static CallModeAction decideCallModeAction(
+            boolean simultaneousEnabled,
+            boolean wasInSystemCall,
+            int newMode,
+            boolean playbackActive,
+            boolean resumeAfterCall) {
+        if (!simultaneousEnabled) return CallModeAction.NONE;
+        if (isSystemCallAudioMode(newMode)) {
+            return playbackActive ? CallModeAction.PAUSE_FOR_CALL : CallModeAction.NONE;
+        }
+        return (wasInSystemCall && resumeAfterCall)
+                ? CallModeAction.RESUME_AFTER_CALL : CallModeAction.NONE;
     }
 
     private void applyVolume() {
@@ -1419,6 +1588,7 @@ public final class PlaybackService extends MediaBrowserService
         playWhenReady = false;
         buffering = false;
         stopped = false;
+        resumeAfterSystemCall = false;
         lastError = code == null ? "stream_unavailable" : code;
         releasePlayer();
         abandonAudioFocus();
@@ -1904,7 +2074,7 @@ public final class PlaybackService extends MediaBrowserService
     }
 
     private boolean hasActivePlayback() {
-        return isPlayerPlaying() || buffering || playWhenReady;
+        return isPlayerPlaying() || buffering || playWhenReady || resumeOnFocusGain || resumeAfterSystemCall;
     }
 
     private void removeForegroundAndStop(int startId) {
@@ -2115,6 +2285,35 @@ public final class PlaybackService extends MediaBrowserService
         boolean isNonMp3Netease() {
             return "netease".equals(source) && !neteaseId.isEmpty()
                     && !"mp3".equalsIgnoreCase(codecType);
+        }
+    }
+
+    private static final class AudioModeWatcher {
+        private final AudioManager audioManager;
+        private final AudioManager.OnModeChangedListener listener;
+
+        private AudioModeWatcher(AudioManager audioManager, AudioManager.OnModeChangedListener listener) {
+            this.audioManager = audioManager;
+            this.listener = listener;
+        }
+
+        static AudioModeWatcher register(AudioManager audioManager, Executor executor, IntConsumer callback) {
+            if (Build.VERSION.SDK_INT < 31 || audioManager == null) return null;
+            AudioManager.OnModeChangedListener listener = callback::accept;
+            try {
+                audioManager.addOnModeChangedListener(executor, listener);
+                return new AudioModeWatcher(audioManager, listener);
+            } catch (RuntimeException error) {
+                Log.w(TAG, "audio-mode-watcher-failed type=" + error.getClass().getSimpleName());
+                return null;
+            }
+        }
+
+        void unregister() {
+            if (Build.VERSION.SDK_INT < 31) return;
+            try {
+                audioManager.removeOnModeChangedListener(listener);
+            } catch (RuntimeException ignored) { }
         }
     }
 

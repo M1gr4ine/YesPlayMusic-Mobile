@@ -40,7 +40,7 @@ function createHarness(nativeSettings, systemDark) {
   ];
   const docEl = { dataset: {} };
   const state = {
-    settings: { sourcePreference: 'auto', theme: 'system', uiStyle: 'classic', statusLyrics: true, lyricsTranslation: true },
+    settings: { sourcePreference: 'auto', theme: 'system', uiStyle: 'classic', statusLyrics: true, lyricsTranslation: true, allowSimultaneousPlayback: true },
     searchProvider: 'netease',
     media: { track: null }
   };

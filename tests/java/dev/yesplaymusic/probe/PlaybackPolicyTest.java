@@ -2,6 +2,7 @@ package dev.yesplaymusic.probe;
 
 import static dev.yesplaymusic.probe.Check.that;
 
+import android.media.AudioManager;
 import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONArray;
@@ -14,6 +15,8 @@ final class PlaybackPolicyTest {
         testSelectFilteredIndexRemapsAfterInvalidRows();
         testChooseAutoFailureCodePrioritizesActionableErrors();
         testBuildLyricTargetsAndTransientStripping();
+        testSystemCallAudioModeClassification();
+        testCallModeDecisionStateMachine();
     }
 
     private static void testSelectFilteredIndexRemapsAfterInvalidRows() throws Exception {
@@ -92,5 +95,84 @@ final class PlaybackPolicyTest {
         PlaybackService.stripTransientStateFields(live);
         that(!live.has("lyricsTargets") && "qq".equals(live.optString("source")),
                 "saved state strips transient lyricsTargets while keeping durable fields");
+    }
+
+    private static void testSystemCallAudioModeClassification() {
+        that(PlaybackService.isSystemCallAudioMode(AudioManager.MODE_RINGTONE),
+                "incoming phone ringtone is a system call");
+        that(PlaybackService.isSystemCallAudioMode(AudioManager.MODE_IN_CALL),
+                "active cellular call is a system call");
+        that(PlaybackService.isSystemCallAudioMode(AudioManager.MODE_CALL_SCREENING),
+                "call screening is a system call");
+        that(PlaybackService.isSystemCallAudioMode(AudioManager.MODE_CALL_REDIRECT),
+                "call redirect is a system call");
+        that(!PlaybackService.isSystemCallAudioMode(AudioManager.MODE_NORMAL),
+                "normal audio mode is not a system call");
+        that(!PlaybackService.isSystemCallAudioMode(AudioManager.MODE_IN_COMMUNICATION),
+                "in-game voice chat (MODE_IN_COMMUNICATION) must not be treated as a cellular call");
+        that(!PlaybackService.isSystemCallAudioMode(AudioManager.MODE_COMMUNICATION_REDIRECT),
+                "VoIP communication redirect must not be treated as a cellular call");
+        that(!PlaybackService.isSystemCallAudioMode(AudioManager.MODE_CURRENT),
+                "MODE_CURRENT is not a system call");
+        that(!PlaybackService.isSystemCallAudioMode(AudioManager.MODE_INVALID),
+                "MODE_INVALID is not a system call");
+    }
+
+    private static void testCallModeDecisionStateMachine() {
+        // Simultaneous playback ON: cellular ringtone pauses active music.
+        that(PlaybackService.decideCallModeAction(
+                true, false, AudioManager.MODE_RINGTONE, true, false)
+                == PlaybackService.CallModeAction.PAUSE_FOR_CALL,
+                "ringtone pauses active playback in simultaneous mode");
+
+        // Answering call transitions RINGTONE -> IN_CALL while already paused: no duplicate pause.
+        that(PlaybackService.decideCallModeAction(
+                true, true, AudioManager.MODE_IN_CALL, false, true)
+                == PlaybackService.CallModeAction.NONE,
+                "ringtone to in-call preserves pending call resume without re-pausing");
+
+        // Hanging up transitions IN_CALL -> NORMAL: resumes if paused by the call.
+        that(PlaybackService.decideCallModeAction(
+                true, true, AudioManager.MODE_NORMAL, false, true)
+                == PlaybackService.CallModeAction.RESUME_AFTER_CALL,
+                "leaving system call resumes playback that was paused for the call");
+
+        // Declining an unanswered call transitions RINGTONE -> NORMAL: also resumes.
+        that(PlaybackService.decideCallModeAction(
+                true, true, AudioManager.MODE_NORMAL, false, true)
+                == PlaybackService.CallModeAction.RESUME_AFTER_CALL,
+                "ending ringtone resumes playback");
+
+        // Returning from a cellular call straight into a game with voice chat still resumes music.
+        that(PlaybackService.decideCallModeAction(
+                true, true, AudioManager.MODE_IN_COMMUNICATION, false, true)
+                == PlaybackService.CallModeAction.RESUME_AFTER_CALL,
+                "leaving system call to game voice chat still resumes music");
+
+        // Game voice chat starting during playback must NOT pause music.
+        that(PlaybackService.decideCallModeAction(
+                true, false, AudioManager.MODE_IN_COMMUNICATION, true, false)
+                == PlaybackService.CallModeAction.NONE,
+                "starting game voice chat never pauses simultaneous playback");
+
+        // Already paused music stays paused when a call arrives and ends.
+        that(PlaybackService.decideCallModeAction(
+                true, false, AudioManager.MODE_RINGTONE, false, false)
+                == PlaybackService.CallModeAction.NONE,
+                "paused music is not marked to resume on call arrival");
+        that(PlaybackService.decideCallModeAction(
+                true, true, AudioManager.MODE_NORMAL, false, false)
+                == PlaybackService.CallModeAction.NONE,
+                "paused music or user-paused call does not auto-resume after call");
+
+        // Simultaneous playback OFF: AudioManager audio focus handles interruptions instead.
+        that(PlaybackService.decideCallModeAction(
+                false, false, AudioManager.MODE_RINGTONE, true, false)
+                == PlaybackService.CallModeAction.NONE,
+                "standard focus mode ignores audio-mode call pause");
+        that(PlaybackService.decideCallModeAction(
+                false, true, AudioManager.MODE_NORMAL, false, true)
+                == PlaybackService.CallModeAction.NONE,
+                "standard focus mode ignores audio-mode call resume");
     }
 }
