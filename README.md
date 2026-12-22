@@ -2,9 +2,9 @@
 
 YesPlayMusic 的 Android 移动版，采用接近 Apple Music 的界面，并保留 YesPlayMusic 的音乐服务思路。项目基于 [qier222/YesPlayMusic](https://github.com/qier222/YesPlayMusic) 的开源项目与交互设计独立适配，**不是上游官方 Android 应用**，也不隶属于网易、腾讯、vivo、iQOO 或 Apple。
 
-当前源码版本：**0.2.15**（versionCode 17）。本目录可以独立构建 APK，包含 Android 源码、实机截图和试用版安装包。
+当前源码版本：**0.2.16**（versionCode 18）。本目录可以独立构建 APK，包含 Android 源码、实机截图和试用版安装包。
 
-[下载最新版 APK](https://github.com/M1gr4ine/YesPlayMusic-Mobile/releases/latest) · [v0.2.15 发布说明](https://github.com/M1gr4ine/YesPlayMusic-Mobile/releases/tag/v0.2.15)
+[下载最新版 APK](https://github.com/M1gr4ine/YesPlayMusic-Mobile/releases/latest) · [v0.2.16 发布说明](https://github.com/M1gr4ine/YesPlayMusic-Mobile/releases/tag/v0.2.16)
 
 ## 实机截图
 
@@ -36,7 +36,8 @@ YesPlayMusic 的 Android 移动版，采用接近 Apple Music 的界面，并保
 - 网易云音乐和 QQ 音乐双账号搜索、歌单与播放；支持自动跨源回退与手动音源偏好设置。跨源选歌沿用 UNM / Yokaze 规则并额外核对主标题、版本标记（含紧贴汉字的英文标记如 `陈君豪Remix`）与专辑一致性，兼顾改名/译名歌手、重制版母带时长漂移、QQ 管道分隔副标题（如 `(Pt. 2|Explicit)`）与出处/合作标注（如 `(from ...)`），同时拦截 30 秒试听与异版录音；QQ 曲目收藏到网易云时要求署名重合。
 - 登录用户信息、收藏、自建歌单编辑（名称、简介、重排、移除）、播放历史、跨源同步歌词（含翻译时间轴兼容替换与系统媒体歌词）及横屏歌词待机。
 - Android 后台播放服务、通知栏媒体控制、锁屏媒体信息及 MediaSession/MediaBrowser 接口，可供 OriginOS 原子随身听等系统入口读取播放状态。
-- 全屏播放器支持封面、同步滚动歌词和播放列表。上划展开全屏歌词；在全屏歌词顶部标签附近下拉回到封面，正文区域上下滑动浏览歌词；左滑打开播放列表，右滑回歌词。头像打开设置时有弹出动画；设置页支持下滑关闭。
+- 设置中的“允许与其他应用同时播放”默认开启。游戏等应用发声时可继续听歌，来电或通话时音乐仍会暂停。
+- 经典风格的全屏播放器支持拖动波形进度条跳转。全屏播放器支持封面、同步滚动歌词和播放列表。上划展开全屏歌词；在全屏歌词顶部标签附近下拉回到封面，正文区域上下滑动浏览歌词；左滑打开播放列表，右滑回歌词。头像打开设置时有弹出动画；设置页支持下滑关闭。
 
 系统卡片和通知的具体样式由 Android 与手机厂商控制，会随设备和 OriginOS 版本变化。
 
@@ -51,10 +52,10 @@ cd releases && sha256sum -c SHA256SUMS.txt
 Windows PowerShell：
 
 ```powershell
-Get-FileHash .\releases\YesPlayMusic-Mobile-v0.2.15.apk -Algorithm SHA256
+Get-FileHash .\releases\YesPlayMusic-Mobile-v0.2.16.apk -Algorithm SHA256
 ```
 
-本次跨源匹配修复、双账号播放和安装包一致性的验证结果见[验证记录](docs/VERIFICATION-v0.2.15.md)。安装包和 SHA-256 校验文件同时提供在 [GitHub Releases](https://github.com/M1gr4ine/YesPlayMusic-Mobile/releases)；`releases/` 目录保留同一份 APK，方便下载源码后直接试用。
+本次播放器更新、同时播放设置和安装包一致性的验证结果见[验证记录](docs/VERIFICATION-v0.2.16.md)。安装包和 SHA-256 校验文件同时提供在 [GitHub Releases](https://github.com/M1gr4ine/YesPlayMusic-Mobile/releases)；`releases/` 目录保留同一份 APK，方便下载源码后直接试用。
 
 ## 登录与已知限制
 

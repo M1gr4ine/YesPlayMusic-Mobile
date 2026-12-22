@@ -5,3 +5,4 @@ abac691111310db6503bd7b7c70bc834574f100e71d7372884f0944259a8954e  YesPlayMusic-M
 a873d5463d5d0c5286234660c6ddc438cc06a852be65326e711f6ebe7ae64d80  YesPlayMusic-Mobile-v0.2.13.apk
 1178ddc39bedecb573d5896e09d2a5763d82985dd742ef7cd61dea3a0bc83a3d  YesPlayMusic-Mobile-v0.2.14.apk
 4a227b797708e7e311fe9fb17d995face6e67b6533a6b63c9d0465040bda469e  YesPlayMusic-Mobile-v0.2.15.apk
+d8ec820ffae741d41bd48996192908ecf849fe9baebdbcac38d03477a40607b5  YesPlayMusic-Mobile-v0.2.16.apk
