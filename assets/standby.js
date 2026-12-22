@@ -241,8 +241,7 @@
 
     function setPlayback(next) {
       if (next.playing !== playback.playing) {
-        setIcon(nodes.toggle, next.playing ? 'pause' : 'play');
-        nodes.toggle.setAttribute('aria-label', next.playing ? '暂停' : '播放');
+        options.setToggleIcon(nodes.toggle, next.playing ? 'pause' : 'play');
       }
       if (next.liked !== playback.liked || next.likeDisabled !== playback.likeDisabled) {
         nodes.like.classList.toggle('is-liked', !!next.liked);

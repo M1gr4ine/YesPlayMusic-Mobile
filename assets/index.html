@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="./app.css">
   <link rel="stylesheet" href="./playlist-editor.css">
   <link rel="stylesheet" href="./material3.css">
+  <link rel="stylesheet" href="./icons.css">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -57,7 +58,9 @@
       <div class="sheet-grab-area" id="player-grab-area">
         <span class="sheet-grabber"></span>
         <div class="player-topline">
+          <button class="icon-button" id="player-collapse" type="button" aria-label="收起播放器"></button>
           <span class="player-context">正在播放</span>
+          <span id="player-source-top" class="source-pill"></span>
         </div>
       </div>
       <div class="player-scroll" id="player-scroll">
@@ -73,10 +76,14 @@
               <p id="player-album-line" hidden><button id="player-album" type="button" disabled></button></p>
             </div>
             <span class="source-pill" id="player-source">—</span>
+            <button class="icon-button" id="player-like" type="button" aria-label="收藏歌曲" aria-pressed="false"></button>
           </div>
           <div class="player-controls">
             <div class="progress-block">
-              <input id="seek-slider" type="range" min="0" max="1000" value="0" aria-label="播放进度">
+              <div class="seek-track">
+                <span class="seek-wave" aria-hidden="true"></span>
+                <input id="seek-slider" type="range" min="0" max="1000" value="0" aria-label="播放进度">
+              </div>
               <div class="time-row"><span id="elapsed-time">0:00</span><span id="remaining-time">−0:00</span></div>
             </div>
             <div class="transport-row">
@@ -84,14 +91,14 @@
               <button class="icon-button transport-button" id="previous-button" type="button" aria-label="上一首"></button>
               <button class="play-button" id="player-toggle" type="button" aria-label="播放"></button>
               <button class="icon-button transport-button" id="next-button" type="button" aria-label="下一首"></button>
-              <button class="icon-button secondary-transport" id="player-track-more" type="button" aria-label="收藏或添加到歌单"></button>
+              <button class="icon-button secondary-transport" id="player-track-more" type="button" aria-label="更多歌曲操作" aria-haspopup="dialog" aria-controls="track-actions-sheet"></button>
             </div>
           </div>
           </div>
           <div id="player-view-switch" class="player-view-switch">
             <div class="view-switch-tabs" role="tablist" aria-label="播放内容">
-              <button id="lyrics-tab" class="view-switch is-selected" data-player-view="lyrics" type="button" role="tab" aria-controls="lyrics-panel" aria-selected="true">歌词</button>
-              <button id="queue-tab" class="view-switch" data-player-view="queue" type="button" role="tab" aria-controls="queue-panel" aria-selected="false">播放列表</button>
+              <button id="lyrics-tab" class="view-switch is-selected" data-player-view="lyrics" type="button" role="tab" aria-controls="lyrics-panel" aria-selected="true"><span class="view-icon" data-icon="lyrics" aria-hidden="true"></span>歌词</button>
+              <button id="queue-tab" class="view-switch" data-player-view="queue" type="button" role="tab" aria-controls="queue-panel" aria-selected="false"><span class="view-icon" data-icon="queue" aria-hidden="true"></span>播放列表</button>
             </div>
             <button id="lyrics-translation-toggle" class="lyrics-translation-toggle" type="button" aria-label="显示中文翻译" aria-pressed="true" hidden>译</button>
           </div>
@@ -254,6 +261,7 @@
   <script src="./mini-lyrics.js"></script>
   <script src="./settings-motion.js"></script>
   <script src="./standby.js"></script>
+  <script src="./icons.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

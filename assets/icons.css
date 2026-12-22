@@ -1,0 +1,89 @@
+/* Solid glyphs stay filled even where the host button styles its SVG as an outline. */
+.ypm-glyph[data-glyph="toggle"] > path,
+.ypm-glyph[data-glyph="play"] > path,
+.ypm-glyph[data-glyph="pause"] > path,
+:is(.ypm-glyph[data-glyph="previous"], .ypm-glyph[data-glyph="next"]) :is(path, rect) {
+  fill: currentColor;
+  stroke: none;
+}
+
+/* The two states remain readable on WebViews without animatable SVG geometry. */
+[data-icon="pause"] .glyph-toggle-start { display: none; }
+[data-icon="pause"] .glyph-toggle-static-pause { display: inline; }
+
+@supports (d: path("M0 0 L1 1")) {
+  .glyph-toggle-start, .glyph-toggle-end {
+    transition: d 240ms cubic-bezier(.22, .7, .3, 1), opacity 130ms ease-out;
+  }
+
+  [data-icon="pause"] .glyph-toggle-start,
+  [data-icon="pause"] .glyph-toggle-end {
+    d: var(--pause-path);
+    display: inline;
+    opacity: 1;
+  }
+
+  [data-icon="pause"] .glyph-toggle-static-pause { display: none; }
+
+  :root[data-ui="material3"] .glyph-toggle-start,
+  :root[data-ui="material3"] .glyph-toggle-end {
+    transition-duration: 180ms, 100ms;
+  }
+}
+
+:root[data-ui="classic"] .glyph-material { display: none; }
+:root[data-ui="classic"] .glyph-expressive {
+  display: inline;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+:root[data-ui="classic"] .glyph-nav-detail { opacity: .32; }
+:root[data-ui="classic"] .tab-item.is-active .glyph-nav-detail { opacity: 1; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-ui="classic"] .tab-icon > svg {
+    transition: transform 235ms cubic-bezier(.2, 1.35, .45, 1);
+  }
+  :root[data-ui="classic"] .tab-item.is-active .tab-icon > svg {
+    transform: translateY(-1.5px) scale(1.04);
+  }
+  :root[data-ui="classic"] .tab-item:active .tab-icon > svg {
+    transform: scale(.9);
+  }
+
+  :root[data-ui="classic"] .glyph-nav-detail {
+    transition: opacity 160ms ease;
+  }
+  :root[data-ui="classic"] :is(.glyph-more-start, .glyph-more-end) {
+    transition: transform 180ms cubic-bezier(.2, 1.35, .45, 1);
+  }
+  :root[data-ui="classic"] button:enabled:active .glyph-more-start {
+    transform: translateX(2px);
+  }
+  :root[data-ui="classic"] button:enabled:active .glyph-more-end {
+    transform: translateX(-2px);
+  }
+
+  :is(.transport-button, .standby-solid) :is([data-glyph="previous"], [data-glyph="next"]) {
+    transition: transform 160ms ease-out;
+  }
+  :is(.transport-button, .standby-solid):enabled:active [data-glyph="previous"] {
+    transform: translateX(-1.5px) scale(.95);
+  }
+  :is(.transport-button, .standby-solid):enabled:active [data-glyph="next"] {
+    transform: translateX(1.5px) scale(.95);
+  }
+  :root[data-ui="classic"] :is(#mode-button, .standby-mode) > svg {
+    animation: glyph-mode-change 230ms cubic-bezier(.2, .9, .3, 1);
+  }
+}
+
+@keyframes glyph-mode-change {
+  from { opacity: .45; transform: scale(.86) rotate(-9deg); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root .glyph-toggle-start, :root .glyph-toggle-end { transition: none; }
+}

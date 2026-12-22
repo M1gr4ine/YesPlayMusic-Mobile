@@ -3,30 +3,7 @@
 
   const $ = (selector, root) => (root || document).querySelector(selector);
   const $$ = (selector, root) => Array.from((root || document).querySelectorAll(selector));
-  const icons = {
-    listen: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="M4.5 10.6 12 4l7.5 6.6v8.1a1.8 1.8 0 0 1-1.8 1.8H6.3a1.8 1.8 0 0 1-1.8-1.8z"/><path d="M9.2 20.5v-6.2h5.6v6.2"/></svg>',
-    browse: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><path d="m15.6 8.4-2.3 5-4.9 2.2 2.2-4.9z"/></svg>',
-    library: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="M5 4.5h13.5A1.5 1.5 0 0 1 20 6v13.5H6.5A1.5 1.5 0 0 1 5 18z"/><path d="M5 18.5a2 2 0 0 1 2-2h13M8 8h8M8 11.5h8"/></svg>',
-    search: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><circle cx="10.7" cy="10.7" r="6.7"/><path d="m15.7 15.7 4.1 4.1"/></svg>',
-    play: '<svg viewBox="0 0 24 24"><path d="M8 5.5a1 1 0 0 1 1.5-.86l9.1 5.25a1 1 0 0 1 0 1.73l-9.1 5.25A1 1 0 0 1 8 16z"/></svg>',
-    pause: '<svg viewBox="0 0 24 24"><path d="M7 5.5A1.5 1.5 0 0 1 8.5 4h1A1.5 1.5 0 0 1 11 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-1A1.5 1.5 0 0 1 7 18.5zm6 0A1.5 1.5 0 0 1 14.5 4h1A1.5 1.5 0 0 1 17 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-1a1.5 1.5 0 0 1-1.5-1.5z"/></svg>',
-    next: '<svg viewBox="0 0 24 24"><path d="M5.5 5.5a1 1 0 0 1 1.5-.86l9.1 5.25a1 1 0 0 1 0 1.73L7 16.87a1 1 0 0 1-1.5-.86zM18 5h1.7v14H18z"/></svg>',
-    previous: '<svg viewBox="0 0 24 24"><path d="M18.5 5.5a1 1 0 0 0-1.5-.86l-9.1 5.25a1 1 0 0 0 0 1.73l9.1 5.25a1 1 0 0 0 1.5-.86zM4.3 5H6v14H4.3z"/></svg>',
-    shuffle: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="M16 4h4v4M4 7h2.7c4.5 0 5.3 10 10.6 10H20m-4 3 4-3-4-3M4 17h2.7c1.7 0 2.8-1.6 3.8-3.6M14 7c.9-1.2 1.9-2 3.3-2H20m-4 3 4-3-4-3"/></svg>',
-    order: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="M4 6.5h10M4 12h10M4 17.5h6M18 5v14m-3-3 3 3 3-3"/></svg>',
-    repeat: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="M17 2.5 20.5 6 17 9.5M4 10V8a2 2 0 0 1 2-2h14.5M7 21.5 3.5 18 7 14.5M20 14v2a2 2 0 0 1-2 2H3.5"/></svg>',
-    more: '<svg viewBox="0 0 24 24" fill="none" stroke-width="2"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>',
-    lock: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>',
-    unlock: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 7.7-1.5"/></svg>',
-    close: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="m6 6 12 12M18 6 6 18"/></svg>',
-    back: '<svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="m15 5-7 7 7 7"/></svg>',
-    heart: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="M20.8 8.8c0 5.2-8.8 10.3-8.8 10.3S3.2 14 3.2 8.8a4.4 4.4 0 0 1 8.8-.3 4.4 4.4 0 0 1 8.8.3Z"/></svg>',
-    music: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>',
-    queue: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="M4 6.5h12M4 11.5h12M4 16.5h7"/><path d="m16 15 4 3-4 3z"/></svg>',
-    artist: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></svg>',
-    album: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.5"/></svg>',
-    listAdd: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8"><path d="M4 6.5h11M4 11.5h11M4 16.5h7"/><path d="M17.5 13v7M14 16.5h7"/></svg>'
-  };
+  const icons = window.YPMIcons;
 
   const state = {
     tab: 'listen',
@@ -125,7 +102,7 @@
   let trackActionsGeneration = 0;
   let trackActionsSheetGeneration = 0;
   let pendingPlayerModes = null;
-  let seekDragging = false;
+  let seekTrack = '';
   // Native IME visibility from WindowInsets; null until the Android shell reports it.
   let nativeKeyboardVisible = null;
   let nativeKeyboardInsetDp = 0;
@@ -377,9 +354,10 @@
   }
 
   function setToggleIcon(node, name) {
-    if (!node || node.dataset.icon === name) return;
-    setIcon(node, name);
+    if (node.dataset.icon === name) return;
+    if (!node.dataset.icon) setIcon(node, 'toggle');
     node.dataset.icon = name;
+    node.setAttribute('aria-label', name === 'pause' ? '暂停' : '播放');
   }
 
   function showToast(message) {
@@ -856,6 +834,7 @@
     const uiStyle = state.settings.uiStyle === 'material3' ? 'material3' : 'classic';
     document.documentElement.dataset.theme = theme;
     document.documentElement.dataset.ui = uiStyle;
+    if (state.fullPlayer && state.media.track) updateSeekWave(state.media.track.id);
     $$('.theme-picker button[data-theme-choice]').forEach(button => {
       const selected = button.dataset.themeChoice === theme;
       button.classList.toggle('is-selected', selected);
@@ -2344,6 +2323,7 @@
     $('#player-scrim').style.opacity = '';
     const current = cancelSpring(sheet);
     state.fullPlayer = true;
+    if (state.media.track) updateSeekWave(state.media.track.id);
     resetPlayerPanels();
     updateLyricsActive(true);
     syncSystemChrome();
@@ -2600,6 +2580,7 @@
     if (!state.media.track) return;
     const label = sourceLabel(state.media.source);
     $('#player-source').textContent = label;
+    $('#player-source-top').textContent = label;
     $('#mini-source').textContent = label;
     $('#mini-source').hidden = false;
   }
@@ -2711,13 +2692,13 @@
       $('#player-album-line').hidden = !track.album;
       updateArt($('#mini-art'), track.artwork, 43);
       updateArt($('#player-artwork'), track.artwork, 360);
+      if (state.fullPlayer) updateSeekWave(track.id);
       if (favoriteTrackKey(track) !== state.favorite.key) loadFavoriteStatus(track);
     }
     const showPause = playToggleState(state.media);
     setToggleIcon($('#mini-toggle'), showPause ? 'pause' : 'play');
-    updateMiniFavoriteButton();
+    updateFavoriteButtons();
     setToggleIcon($('#player-toggle'), showPause ? 'pause' : 'play');
-    $('#player-toggle').setAttribute('aria-label', showPause ? '暂停' : '播放');
     updateProgress();
     const mode = currentPlayMode();
     const modeButton = $('#mode-button');
@@ -2742,19 +2723,46 @@
     return duration ? Math.min(duration, position) : position;
   }
 
+  // The service exposes time, not PCM. Use the song ID for a stable decorative
+  // contour; the native slider alone determines progress and seek position.
+  function updateSeekWave(id) {
+    if (state.settings.uiStyle !== 'classic') return;
+    const wave = $('.seek-wave');
+    if (wave.dataset.track === id) return;
+    wave.dataset.track = id;
+    let seed = 1;
+    for (const char of String(id)) seed = (seed * 31 + char.charCodeAt(0)) >>> 0;
+    let bars = '';
+    for (let i = 0; i < 76; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const envelope = 10 + 3 * Math.sin(i * .43) + 2 * Math.sin(i * .17);
+      const height = 3 + Math.round(envelope * seed / 4294967296);
+      bars += `M${2 + i * 5} ${20 - height}v${2 * height}`;
+    }
+    const mask = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 40" preserveAspectRatio="none"><path stroke="black" stroke-width="3" stroke-linecap="round" d="${bars}"/></svg>`;
+    wave.style.setProperty('--bars', `url("data:image/svg+xml,${encodeURIComponent(mask)}")`);
+  }
+
+  function paintSeek(slider, position, duration) {
+    slider.parentElement.style.setProperty('--progress', `${duration ? position / duration * 100 : 0}%`);
+    const elapsed = formatTime(position);
+    slider.setAttribute('aria-valuetext', `${elapsed} / ${formatTime(duration)}`);
+    $('#elapsed-time').textContent = elapsed;
+    $('#remaining-time').textContent = `−${formatTime(Math.max(0, duration - position))}`;
+  }
+
   function updateProgress() {
     const track = state.media.track;
     if (!track) return;
     const duration = Math.max(0, state.media.duration || track.duration || 0);
     const position = mediaPosition();
     if (standbyActive()) { standby.setProgress(position, duration); return; }
-    if (seekDragging) return;
+    if (seekTrack) return;
     const slider = $('#seek-slider');
+    slider.disabled = !duration;
     slider.max = String(Math.max(1,duration));
     slider.value = String(Math.min(duration || 1,position));
-    slider.style.setProperty('--progress', `${duration ? (position / duration) * 100 : 0}%`);
-    $('#elapsed-time').textContent = formatTime(position);
-    $('#remaining-time').textContent = `−${formatTime(Math.max(0,duration-position))}`;
+    paintSeek(slider, position, duration);
   }
 
   function favoriteProvider(track) {
@@ -2830,21 +2838,29 @@
     return generation === state.favoriteGeneration && key === favoriteTrackKey(state.media.track);
   }
 
-  function updateMiniFavoriteButton() {
-    const button = $('#mini-like');
-    if (!button) return;
+  function updateFavoriteButtons() {
     const key = favoriteTrackKey(state.media.track);
     const current = !!key && state.favorite.key === key;
     const liked = current && state.favorite.liked === true;
-    button.classList.toggle('is-liked', liked);
-    button.setAttribute('aria-pressed', String(liked));
-    button.setAttribute('aria-label', liked ? '取消收藏' : '收藏到网易云音乐');
-    button.disabled = !current || state.favorite.loading || state.favorite.mutating || state.authMutation === state.favorite.provider;
-    button.setAttribute('aria-busy', String(current && (state.favorite.loading || state.favorite.mutating)));
-    button.title = current && state.favorite.errorMessage
-      ? state.favorite.errorMessage
-      : (liked ? '从网易云音乐“我喜欢”中取消' : '收藏到网易云音乐“我喜欢”');
+    const busy = current && (state.favorite.loading || state.favorite.mutating);
+    for (const button of [$('#mini-like'), $('#player-like')]) {
+      button.classList.toggle('is-liked', liked);
+      button.setAttribute('aria-pressed', String(liked));
+      button.setAttribute('aria-label', liked ? '取消收藏' : '收藏到网易云音乐');
+      button.disabled = !current || busy || state.authMutation === state.favorite.provider;
+      button.setAttribute('aria-busy', String(busy));
+      button.title = current && state.favorite.errorMessage
+        ? state.favorite.errorMessage
+        : (liked ? '从网易云音乐“我喜欢”中取消' : '收藏到网易云音乐“我喜欢”');
+    }
     syncStandby();
+  }
+
+  function animateFavorite() {
+    const landscape = standbyActive();
+    if (!landscape && state.fullPlayer && state.settings.uiStyle === 'material3') return;
+    const button = landscape ? $('#standby-like') : state.fullPlayer ? $('#player-like') : $('#mini-like');
+    button.classList.add('favorite-pop');
   }
 
   // While the same song is revalidated, keep showing its last known heart instead of blinking it off.
@@ -2860,7 +2876,7 @@
       key, provider: track ? 'netease' : '', target: null, available: false, loggedIn: false,
       liked: loading ? lastKnownLiked(key) : null, loading: !!(loading && key), mutating: false, errorMessage: '', retryable: false
     };
-    updateMiniFavoriteButton();
+    updateFavoriteButtons();
   }
 
   async function loadFavoriteStatus(track) {
@@ -2869,7 +2885,7 @@
     const provider = 'netease';
     const generation = ++state.favoriteGeneration;
     state.favorite = { key, provider, target: null, available: false, loggedIn: false, liked: lastKnownLiked(key), loading: true, mutating: false, errorMessage: '', retryable: false };
-    updateMiniFavoriteButton();
+    updateFavoriteButtons();
 
     let resolution;
     try { resolution = await favoriteTargetFor(track); }
@@ -2881,7 +2897,7 @@
         errorMessage: resolution && resolution.errorMessage || '\u65e0\u6cd5\u5339\u914d\u5230\u53ef\u6536\u85cf\u7684\u7f51\u6613\u4e91\u7248\u672c',
         retryable: !!(resolution && resolution.retryable)
       };
-      updateMiniFavoriteButton();
+      updateFavoriteButtons();
       return;
     }
 
@@ -2902,7 +2918,7 @@
     } else {
       state.favorite = { key, provider, target: resolution.target, available: true, loggedIn: response.loggedIn, liked: response.liked, loading: false, mutating: false, errorMessage: '', retryable: false };
     }
-    updateMiniFavoriteButton();
+    updateFavoriteButtons();
   }
 
   async function toggleFavorite() {
@@ -2924,34 +2940,61 @@
       if (state.favorite.retryable) loadFavoriteStatus(track);
       return;
     }
-    const generation = state.favoriteGeneration;
-    const requestInfo = favoriteRequest(state.favorite.target, !state.favorite.liked);
-    state.favorite.mutating = true;
-    updateMiniFavoriteButton();
+    await writeFavorite(state.favorite, state.favorite.target);
+  }
+
+  async function writeFavorite(favorite, target, actions) {
+    const previous = favorite.liked;
+    if (actions && actions.key === state.favorite.key && favorite !== state.favorite) {
+      if (state.favorite.mutating) return;
+      // The menu resolved this song before the player. Retire the outstanding
+      // status read before it can overwrite the pending write.
+      state.favoriteGeneration++;
+      state.favorite = Object.assign(favorite, {
+        key: actions.key, provider: 'netease', target, available: true, errorMessage: ''
+      });
+    }
+    favorite.mutating = true;
+    if (favorite === state.favorite) updateFavoriteButtons();
+    if (actions) renderTrackActions();
+
+    const info = favoriteRequest(target, !previous);
+    let response;
     try {
-      const response = await request(requestInfo.method, requestInfo.args);
-      if (!favoriteRequestIsCurrent(generation, key)) return;
-      if (response && response.loggedIn === false) {
-        state.favorite.loggedIn = false;
-        state.favorite.liked = false;
-        showToast('\u767b\u5f55\u7f51\u6613\u4e91\u97f3\u4e50\u540e\u53ef\u6536\u85cf');
-      } else if (!response || typeof response !== 'object' || !apiRequestSucceeded(response) || typeof response.loggedIn !== 'boolean' || typeof response.liked !== 'boolean') {
-        showToast(favoriteMessage(response, '\u6682\u65f6\u65e0\u6cd5\u66f4\u65b0\u7f51\u6613\u4e91\u6536\u85cf\u72b6\u6001'));
-      } else {
-        state.favorite.loggedIn = true;
-        state.favorite.liked = response.liked;
-        state.favorite.retryable = false;
-        showToast(response.liked ? '\u5df2\u6536\u85cf\u5230\u7f51\u6613\u4e91\u201c\u6211\u559c\u6b22\u201d' : '\u5df2\u4ece\u7f51\u6613\u4e91\u201c\u6211\u559c\u6b22\u201d\u53d6\u6d88\u6536\u85cf');
-      }
-    } catch (_) {
-      if (favoriteRequestIsCurrent(generation, key)) showToast('\u6682\u65f6\u65e0\u6cd5\u66f4\u65b0\u7f51\u6613\u4e91\u6536\u85cf\u72b6\u6001');
-    } finally {
-      if (favoriteRequestIsCurrent(generation, key)) {
-        state.favorite.mutating = false;
-        updateMiniFavoriteButton();
-      }
+      response = await request(info.method, info.args);
+    } catch (error) {
+      response = { code: -1, message: error.message };
+    }
+
+    // Closing a menu dismisses its UI, not its pending write. A new track or
+    // account replaces the player record and must not inherit the old result.
+    favorite.mutating = false;
+    const current = favorite === state.favorite;
+    const menuOpen = actions && trackActionsCurrent(actions.generation);
+    if (!current && !menuOpen && trackActions?.favorite !== favorite) return;
+    const confirmed = response && response.loggedIn === true && apiRequestSucceeded(response)
+      && typeof response.liked === 'boolean';
+    if (confirmed) {
+      favorite.liked = response.liked;
+      showToast(response.liked ? '已收藏到网易云“我喜欢”' : '已从网易云“我喜欢”取消收藏');
+    } else if (response && response.loggedIn === false) {
+      favorite.loggedIn = false;
+      favorite.liked = false;
+      showToast('登录网易云音乐后可收藏');
+    } else {
+      showToast(favoriteMessage(response, '暂时无法更新网易云收藏状态'));
+    }
+    if (current) updateFavoriteButtons();
+    if (trackActions?.favorite === favorite && trackActions.view === 'menu') renderTrackActions();
+    if (!confirmed) return;
+    if (menuOpen && actions.view === 'menu') {
+      if (previous !== favorite.liked) $('#track-actions-body .action-item-icon').classList.add('favorite-pop');
+      closeTrackActions();
+    } else if (current && !actions && previous !== favorite.liked) {
+      animateFavorite();
     }
   }
+
   function setShuffle(enabled, silent) {
     if (!nativeReady()) { showToast('请在手机应用中使用播放器'); return; }
     sendCommand({ type: 'shuffle', enabled: !!enabled });
@@ -3023,8 +3066,7 @@
       track, provider, key, generation: ++trackActionsGeneration, view: 'menu', addingId: '', target,
       refs: null, detailLoading: '', artistChoices: [],
       // Playlists and favorites live in the NetEase account; QQ catalog tracks are matched first.
-      favorite: known
-        ? { loading: false, loggedIn: state.favorite.loggedIn, liked: state.favorite.liked, mutating: false, message: '', retryable: false }
+      favorite: known ? state.favorite
         : { loading: true, loggedIn: false, liked: null, mutating: false, message: '', retryable: false },
       playlists: { loading: false, loaded: false, loggedIn: true, items: [], message: '' }
     };
@@ -3324,17 +3366,6 @@
     renderTrackActions();
   }
 
-  function syncMiniFavorite(key, liked) {
-    if (!key || state.favorite.key !== key || key !== favoriteTrackKey(state.media.track) || state.favorite.mutating) return;
-    state.favorite.available = true;
-    state.favorite.provider = 'netease';
-    state.favorite.loggedIn = true;
-    state.favorite.liked = liked;
-    state.favorite.errorMessage = '';
-    state.favorite.retryable = false;
-    updateMiniFavoriteButton();
-  }
-
   async function toggleTrackActionFavorite() {
     const actions = trackActions;
     if (!actions) return;
@@ -3347,29 +3378,7 @@
     }
     if (!favorite.loggedIn) { promptProviderLogin('netease'); return; }
     if (typeof favorite.liked !== 'boolean' || !actions.target) { loadTrackActionFavorite(actions); return; }
-
-    favorite.mutating = true;
-    renderTrackActions();
-    const info = favoriteRequest(actions.target, !favorite.liked);
-    let response = null;
-    try { response = await request(info.method, info.args); } catch (_) {}
-    if (!trackActionsCurrent(actions.generation)) return;
-    const valid = !!response && typeof response === 'object' && apiRequestSucceeded(response)
-      && typeof response.loggedIn === 'boolean' && typeof response.liked === 'boolean';
-    if (!valid) showToast(favoriteMessage(response, '暂时无法更新网易云收藏状态'));
-    else if (!response.loggedIn) {
-      favorite.loggedIn = false;
-      favorite.liked = false;
-      showToast('登录网易云音乐后可收藏');
-    } else {
-      syncMiniFavorite(actions.key, response.liked);
-      showToast(response.liked ? '已收藏到网易云“我喜欢”' : '已从网易云“我喜欢”取消收藏');
-    }
-    if (!trackActionsCurrent(actions.generation)) return;
-    if (valid && response.loggedIn) { closeTrackActions(); return; }
-    favorite.mutating = false;
-    if (valid) favorite.liked = response.liked;
-    renderTrackActions();
+    await writeFavorite(favorite, actions.target, actions);
   }
   function openTrackActionPlaylists() {
     const actions = trackActions;
@@ -3758,7 +3767,7 @@
     const current = !!key && state.favorite.key === key;
     const mode = currentPlayMode();
     standby.setPlayback({
-      playing: !!state.media.playing,
+      playing: playToggleState(state.media),
       liked: current && state.favorite.liked === true,
       likeDisabled: !current || state.favorite.loading || state.favorite.mutating,
       mode,
@@ -3820,6 +3829,7 @@
     if (!root || !window.YPMStandby) return;
     standby = window.YPMStandby.create(root, {
       setIcon,
+      setToggleIcon,
       action: standbyAction,
       seek: position => sendCommand({ type: 'seek', position })
     });
@@ -4250,14 +4260,22 @@
   function onSeek() {
     const slider = $('#seek-slider');
     slider.addEventListener('input', () => {
-      seekDragging = true;
-      const duration = Math.max(1,state.media.duration || state.media.track && state.media.track.duration || 1);
-      const value = Number(slider.value); slider.style.setProperty('--progress',`${value/duration*100}%`);
-      $('#elapsed-time').textContent = formatTime(value);
-      $('#remaining-time').textContent = `−${formatTime(Math.max(0,duration-value))}`;
+      if (!seekTrack) seekTrack = favoriteTrackKey(state.media.track);
+      paintSeek(slider, Number(slider.value), Number(slider.max));
     });
+    const cancelPreview = () => {
+      if (!seekTrack) return;
+      seekTrack = '';
+      updateProgress();
+    };
+    slider.addEventListener('pointercancel', cancelPreview);
+    // A range dragged back to its starting value fires input but no change.
+    // Let the browser commit a real change before releasing an idle preview.
+    slider.addEventListener('pointerup', () => requestAnimationFrame(cancelPreview));
     slider.addEventListener('change', () => {
-      seekDragging = false;
+      const sameTrack = seekTrack && seekTrack === favoriteTrackKey(state.media.track);
+      seekTrack = '';
+      if (!sameTrack) { updateProgress(); return; }
       const position = Number(slider.value);
       sendCommand({type:'seek',position});
       state.media = Object.assign({}, state.media, { position, updatedAt: Date.now() });
@@ -4718,7 +4736,16 @@
     installSheetDrag($('#track-actions-handle'), $('#track-actions-sheet'), $('#track-actions-scrim'), () => !!trackActions, closeTrackActions);
     $('#track-actions-close').addEventListener('click',() => closeTrackActions());
     $('#track-actions-scrim').addEventListener('click',() => closeTrackActions());
+    for (const button of [$('#mini-like'), $('#player-like'), $('#standby-like')]) {
+      const clearFeedback = event => {
+        if (event.animationName === 'favorite-pop') button.classList.remove('favorite-pop');
+      };
+      button.addEventListener('animationend', clearFeedback);
+      button.addEventListener('animationcancel', clearFeedback);
+    }
     $('#mini-like').addEventListener('click',toggleFavorite);
+    $('#player-like').addEventListener('click',toggleFavorite);
+    $('#player-collapse').addEventListener('click',() => closePlayer());
     $('#mini-toggle').addEventListener('click',() => sendCommand({type:'toggle'}));
     $('#mini-queue').addEventListener('click',openQueueSheet);
     $('#queue-sheet-close').addEventListener('click',() => closeQueueSheet());
@@ -4757,11 +4784,13 @@
   }
 
   function setupIcons() {
-    $$('.tab-icon').forEach(node => setIcon(node,node.dataset.icon));
+    $$('.tab-icon, .view-icon').forEach(node => setIcon(node,node.dataset.icon));
+    setIcon($('#player-collapse'), 'down');
+    setIcon($('#player-like'), 'heart');
     setIcon($('#account-close'),'close');
     setToggleIcon($('#mini-toggle'),'play'); setIcon($('#mini-like'),'heart'); setIcon($('#mini-queue'),'queue'); setToggleIcon($('#player-toggle'),'play');
     setIcon($('#queue-sheet-close'),'close'); setIcon($('#track-actions-close'),'close');
-    updateMiniFavoriteButton();
+    updateFavoriteButtons();
     setIcon($('#avatar-mark'),'music'); setIcon($('#mini-art'),'music'); setIcon($('#player-artwork'),'music'); setIcon($('#account-avatar'),'music');
     setIcon($('#previous-button'),'previous'); setIcon($('#next-button'),'next'); setIcon($('#mode-button'),'order'); $('#mode-button').dataset.mode='order'; setIcon($('#player-track-more'),'more');
   }
