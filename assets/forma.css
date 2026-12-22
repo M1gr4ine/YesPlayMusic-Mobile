@@ -1,0 +1,77 @@
+/* Shared colors for the two Forma designs. Theme and style are independent. */
+:root[data-ui="immersive"] {
+  --accent: #d34f37; --accent-deep: #b53b2c;
+  --ink: #242025; --secondary: #736a71; --tertiary: #948a8f;
+  --canvas: #f8f5f1; --surface: #fffcf9; --surface-2: #eee8e5;
+  --line: rgba(40, 30, 34, .12); --glass: rgba(248, 245, 241, .9);
+  --shadow: 0 18px 48px rgba(36, 21, 27, .16);
+}
+:root[data-ui="swiss"] {
+  --accent: #e63d1b; --accent-deep: #bd2c13;
+  --ink: #171715; --secondary: #6c6961; --tertiary: #928e85;
+  --canvas: #f6f3eb; --surface: #fffdf8; --surface-2: #ebe6da;
+  --line: rgba(23, 23, 21, .19); --glass: rgba(246, 243, 235, .95);
+  --shadow: 0 12px 35px rgba(27, 22, 15, .15);
+}
+:root[data-ui="immersive"][data-theme="dark"] {
+  --canvas: #111024; --surface: #2a293a; --surface-2: #464252;
+  --ink: #fffaf8; --secondary: #c8c5d2; --tertiary: #b2adc2;
+  --line: rgba(255,255,255,.14); --glass: rgba(40,38,55,.96);
+  --accent: #ff7663; --accent-deep: #ffab98;
+  --shadow: 0 18px 48px rgba(0, 0, 0, .42);
+}
+:root[data-ui="swiss"][data-theme="dark"] {
+  --accent: #ff7554; --accent-deep: #ffa58e;
+  --ink: #f7f4ed; --secondary: #c8c2b9; --tertiary: #a59f96;
+  --canvas: #1c1a18; --surface: #2b2926; --surface-2: #3a3732;
+  --line: rgba(247, 244, 237, .2); --glass: rgba(28, 26, 24, .96);
+  --shadow: 0 12px 35px rgba(0, 0, 0, .4);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-ui="immersive"][data-theme="system"] {
+    --canvas: #111024; --surface: #2a293a; --surface-2: #464252;
+    --ink: #fffaf8; --secondary: #c8c5d2; --tertiary: #b2adc2;
+    --line: rgba(255,255,255,.14); --glass: rgba(40,38,55,.96);
+    --accent: #ff7663; --accent-deep: #ffab98;
+    --shadow: 0 18px 48px rgba(0, 0, 0, .42);
+  }
+  :root[data-ui="swiss"][data-theme="system"] {
+    --accent: #ff7554; --accent-deep: #ffa58e;
+    --ink: #f7f4ed; --secondary: #c8c2b9; --tertiary: #a59f96;
+    --canvas: #1c1a18; --surface: #2b2926; --surface-2: #3a3732;
+    --line: rgba(247, 244, 237, .2); --glass: rgba(28, 26, 24, .96);
+    --shadow: 0 12px 35px rgba(0, 0, 0, .4);
+  }
+}
+
+/* Four selectable styles fit on narrow devices without compressing labels. */
+.ui-style-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ui-style-picker button { min-height: 42px; }
+:root[data-ui="material3"] .ui-style-picker { border-radius: 18px; }
+:root[data-ui="material3"] .ui-style-picker button:nth-child(2) { border-right: 0; }
+:root[data-ui="material3"] .ui-style-picker button:nth-child(-n+2) { border-bottom: 1px solid var(--md-sys-color-outline); }
+
+/* Account, settings, actions and queue share the same design vocabulary. */
+:root:is([data-ui="immersive"], [data-ui="swiss"]) :is(.settings-sheet, .queue-sheet, .action-sheet) {
+  background: var(--canvas); color: var(--ink);
+}
+:root[data-ui="immersive"] :is(.settings-sheet, .queue-sheet, .action-sheet) {
+  border: 1px solid var(--line); border-bottom: 0; border-radius: 24px 24px 0 0;
+}
+:root[data-ui="swiss"] :is(.settings-sheet, .queue-sheet, .action-sheet) {
+  border-radius: 0; border-top: 3px solid var(--accent);
+}
+:root[data-ui="swiss"] :is(.account-card, .source-options, .setting-switch, .netease-login-panel, .phone-input, .captcha-input) {
+  border-radius: 2px;
+}
+:root[data-ui="swiss"] :is(.settings-heading, .queue-sheet-heading, .action-sheet-heading) h2 {
+  font-weight: 800; letter-spacing: -.045em;
+}
+:root[data-ui="swiss"] :is(.small-action, .primary-action, .logout-button) { border-radius: 2px; }
+:root[data-ui="swiss"] :is(.theme-picker, .theme-picker button) { border-radius: 2px; }
+:root[data-ui="swiss"] .theme-picker button.is-selected {
+  color: #fff; background: #c73519; box-shadow: none;
+}
+:root[data-ui="immersive"] .theme-picker button.is-selected {
+  color: var(--ink); background: var(--surface); box-shadow: 0 2px 8px rgba(20, 18, 14, .09);
+}

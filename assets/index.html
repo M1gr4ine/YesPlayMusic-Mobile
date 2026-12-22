@@ -9,6 +9,10 @@
   <link rel="stylesheet" href="./playlist-editor.css">
   <link rel="stylesheet" href="./material3.css">
   <link rel="stylesheet" href="./icons.css">
+  <link rel="stylesheet" href="./forma.css">
+  <link rel="stylesheet" href="./forma-browse.css">
+  <link rel="stylesheet" href="./forma-player.css">
+  <link rel="stylesheet" href="./forma-volume.css">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -22,8 +26,10 @@
       </button>
     </header>
 
-    <div id="global-message" class="global-message" hidden></div>
-    <main id="tab-content" class="tab-content" tabindex="-1"></main>
+    <div id="tab-stage">
+      <div id="global-message" class="global-message" hidden></div>
+      <main id="tab-content" class="tab-content" tabindex="-1"></main>
+    </div>
 
     <section id="mini-player" class="mini-player" aria-label="正在播放" hidden>
       <button class="mini-track" id="mini-open" type="button" aria-label="打开正在播放">
@@ -60,14 +66,18 @@
         <div class="player-topline">
           <button class="icon-button" id="player-collapse" type="button" aria-label="收起播放器"></button>
           <span class="player-context">正在播放</span>
+          <button type="button" class="deck-only" id="deck-track" aria-label="返回封面"></button>
           <span id="player-source-top" class="source-pill"></span>
         </div>
       </div>
       <div class="player-scroll" id="player-scroll">
         <section id="player-main" class="player-main view-lyrics">
           <div id="player-overview" class="player-overview">
+          <div class="deck-only" id="edition-title" aria-hidden="true"></div>
           <div class="player-artwork-wrap">
             <div class="player-artwork" id="player-artwork"></div>
+            <span id="edition-number" class="deck-only" aria-hidden="true"></span>
+            <button type="button" class="deck-only" id="player-show-lyrics" aria-label="查看歌词"></button>
           </div>
           <div class="player-heading">
             <div class="track-heading-copy">
@@ -75,9 +85,11 @@
               <p class="player-byline"><button id="player-artist" type="button" disabled>从我的或搜索中选择一首歌</button></p>
               <p id="player-album-line" hidden><button id="player-album" type="button" disabled></button></p>
             </div>
+            <span class="deck-only" id="edition-code" aria-hidden="true"></span>
             <span class="source-pill" id="player-source">—</span>
             <button class="icon-button" id="player-like" type="button" aria-label="收藏歌曲" aria-pressed="false"></button>
           </div>
+          <button type="button" class="deck-only" id="player-caption" aria-label="展开歌词"><span></span><span></span></button>
           <div class="player-controls">
             <div class="progress-block">
               <div class="seek-track">
@@ -97,9 +109,11 @@
           </div>
           <div id="player-view-switch" class="player-view-switch">
             <div class="view-switch-tabs" role="tablist" aria-label="播放内容">
+              <button id="cover-tab" class="deck-only" type="button" role="tab" aria-label="封面" aria-controls="player-overview" aria-selected="false"></button>
               <button id="lyrics-tab" class="view-switch is-selected" data-player-view="lyrics" type="button" role="tab" aria-controls="lyrics-panel" aria-selected="true"><span class="view-icon" data-icon="lyrics" aria-hidden="true"></span>歌词</button>
               <button id="queue-tab" class="view-switch" data-player-view="queue" type="button" role="tab" aria-controls="queue-panel" aria-selected="false"><span class="view-icon" data-icon="queue" aria-hidden="true"></span>播放列表</button>
             </div>
+            <button class="deck-only" id="player-volume" type="button" aria-label="播放音量"></button>
             <button id="lyrics-translation-toggle" class="lyrics-translation-toggle" type="button" aria-label="显示中文翻译" aria-pressed="true" hidden>译</button>
           </div>
           <div id="player-pager" class="player-pager" aria-label="歌词与播放列表">
@@ -190,8 +204,8 @@
         <button class="setting-switch" id="status-lyrics" role="switch" aria-checked="true" type="button"><span><strong>在系统播放卡片显示歌词</strong><small>标题显示当前一句，歌名与歌手移到副标题</small></span><span class="switch-mark"></span></button>
       </section>
       <section class="settings-group ui-style-group">
-        <div class="settings-group-title"><h3>界面风格</h3><p>保留原版风格或切换至 Material 3</p></div>
-        <div class="theme-picker ui-style-picker" role="radiogroup" aria-label="界面风格"><button data-ui-choice="classic" role="radio" aria-checked="true" type="button">原版</button><button data-ui-choice="material3" role="radio" aria-checked="false" type="button">Material 3</button></div>
+        <div class="settings-group-title"><h3>界面风格</h3><p>选择喜欢的界面设计</p></div>
+        <div class="theme-picker ui-style-picker" role="radiogroup" aria-label="界面风格"><button data-ui-choice="classic" role="radio" aria-checked="true" type="button">原版</button><button data-ui-choice="material3" role="radio" aria-checked="false" type="button">Material 3</button><button data-ui-choice="immersive" role="radio" aria-checked="false" type="button">映像</button><button data-ui-choice="swiss" role="radio" aria-checked="false" type="button">声刊</button></div>
       </section>
       <section class="settings-group theme-group">
         <div class="settings-group-title"><h3>外观</h3><p>跟随系统或固定明暗模式</p></div>
@@ -262,6 +276,7 @@
   <script src="./settings-motion.js"></script>
   <script src="./standby.js"></script>
   <script src="./icons.js"></script>
+  <script src="./forma-volume.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

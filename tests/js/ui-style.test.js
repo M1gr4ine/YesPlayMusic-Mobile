@@ -36,7 +36,9 @@ function createHarness(nativeSettings, systemDark) {
   ];
   const uiButtons = [
     makeChoiceButton('uiChoice', 'classic'),
-    makeChoiceButton('uiChoice', 'material3')
+    makeChoiceButton('uiChoice', 'material3'),
+    makeChoiceButton('uiChoice', 'immersive'),
+    makeChoiceButton('uiChoice', 'swiss')
   ];
   const docEl = { dataset: {} };
   const state = {
@@ -108,4 +110,30 @@ test('saveSettings switches cleanly between classic and material3 across light a
   assert.equal(ctx.docEl.dataset.ui, 'classic');
   assert.equal(ctx.themeMeta.content, '#f6f5f1');
   assert.equal(ctx.saved.at(-1).uiStyle, 'classic');
+});
+
+test('new styles survive read and save across theme changes', () => {
+  for (const [index, style, light, dark] of [
+    [2, 'immersive', '#f8f5f1', '#111024'],
+    [3, 'swiss', '#f6f3eb', '#1c1a18']
+  ]) {
+    const initial = createHarness({ theme: 'system', uiStyle: style }, true);
+    initial.app.readSettings();
+    assert.equal(initial.docEl.dataset.ui, style);
+    assert.equal(initial.themeMeta.content, dark);
+    assert.equal(initial.chromeCalls.at(-1), true);
+    assert.equal(initial.uiButtons[index].ariaChecked, 'true');
+    initial.app.saveSettings({ theme: 'light' });
+    assert.equal(initial.docEl.dataset.ui, style);
+    assert.equal(initial.themeMeta.content, light);
+    assert.equal(initial.saved.at(-1).uiStyle, style);
+    assert.equal(initial.chromeCalls.at(-1), false);
+    const restored = createHarness(initial.saved.at(-1), false);
+    restored.app.readSettings();
+    assert.equal(restored.docEl.dataset.ui, style);
+    assert.equal(restored.docEl.dataset.theme, 'light');
+    restored.app.saveSettings({ uiStyle: 'classic' });
+    assert.equal(restored.uiButtons[index].ariaChecked, 'false');
+    assert.equal(restored.uiButtons[0].ariaChecked, 'true');
+  }
 });

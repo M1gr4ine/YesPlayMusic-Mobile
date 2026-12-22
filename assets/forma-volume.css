@@ -1,0 +1,42 @@
+/* Compact in-player volume panel for the two Forma designs. */
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #player-volume {
+  display: grid; flex: 0 0 44px; width: 44px; height: 44px; place-items: center;
+  padding: 0; border: 0; border-radius: 50%; color: var(--ink); background: transparent;
+  touch-action: manipulation;
+}
+#player-volume svg, .forma-volume-mute svg { display: block; width: 22px; height: 22px; }
+#player-volume .volume-cross, .forma-volume-mute .volume-cross { display: none; }
+#player-volume.is-muted .volume-waves, .forma-volume-mute.is-muted .volume-waves { display: none; }
+#player-volume.is-muted .volume-cross, .forma-volume-mute.is-muted .volume-cross { display: inline; }
+.forma-volume-panel {
+  position: absolute; z-index: 12; right: 0; bottom: calc(100% + 8px);
+  width: min(268px, calc(100vw - 54px)); padding: 14px 16px 12px;
+  border: 1px solid var(--line); border-radius: 16px;
+  color: var(--ink); background: var(--surface); box-shadow: var(--shadow);
+  touch-action: manipulation;
+}
+.forma-volume-heading { display: flex; justify-content: space-between; gap: 16px; align-items: center; font-size: .82rem; }
+.forma-volume-heading output { color: var(--secondary); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.forma-volume-controls { display: flex; align-items: center; gap: 12px; margin-top: 5px; }
+.forma-volume-mute {
+  display: grid; flex: 0 0 44px; width: 44px; height: 44px; place-items: center;
+  padding: 0; border: 0; border-radius: 50%; color: inherit; background: transparent;
+}
+.forma-volume-controls input {
+  flex: 1 1 auto; min-width: 0; width: 100%; height: 44px; margin: 0;
+  padding: 0; appearance: none; -webkit-appearance: none; background: transparent;
+  cursor: pointer; touch-action: none;
+}
+.forma-volume-controls input::-webkit-slider-runnable-track {
+  height: 5px; border-radius: 5px;
+  background: linear-gradient(to right, var(--accent) 0 var(--volume-position, 100%), var(--line) var(--volume-position, 100%) 100%);
+}
+.forma-volume-controls input::-webkit-slider-thumb {
+  width: 18px; height: 18px; margin-top: -6.5px; appearance: none; -webkit-appearance: none;
+  border: 0; border-radius: 50%; background: var(--accent); box-shadow: 0 1px 5px #0003;
+}
+.forma-volume-controls input::-moz-range-track { height: 5px; border-radius: 5px; background: var(--line); }
+.forma-volume-controls input::-moz-range-progress { height: 5px; border-radius: 5px; background: var(--accent); }
+.forma-volume-controls input::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 50%; background: var(--accent); }
+:root[data-ui="swiss"] .forma-volume-panel { border-radius: 1px; border-top: 3px solid var(--accent); }
+@media (prefers-reduced-motion: reduce) { .forma-volume-panel, .forma-volume-panel * { transition: none !important; } }

@@ -11,6 +11,7 @@
     account: null,
     qqStatus: null,
     home: { playlists: [], songs: [] },
+    homeSlide: 0,
     homeLoaded: false,
     homeLoading: false,
     homeError: false,
@@ -83,6 +84,7 @@
   };
   const springAnimations = new WeakMap();
   const tabOrder = ['listen', 'library', 'search'];
+  const tabTitles = { listen: ['为你精选','听听'], library: ['你的音乐','我的'], search: ['找到下一首','搜索'] };
   let tabTransitionGeneration = 0;
   let tabTransitionInFlight = false;
   let queueSheetGeneration = 0;
@@ -810,7 +812,7 @@
     const settings = parseNativeObject(window.Native.getSettings(), {});
     if (['auto', 'netease', 'qq'].includes(settings.sourcePreference)) state.settings.sourcePreference = settings.sourcePreference;
     if (['system', 'light', 'dark'].includes(settings.theme)) state.settings.theme = settings.theme;
-    if (['classic', 'material3'].includes(settings.uiStyle)) state.settings.uiStyle = settings.uiStyle;
+    if (['classic', 'material3', 'immersive', 'swiss'].includes(settings.uiStyle)) state.settings.uiStyle = settings.uiStyle;
     if (typeof settings.statusLyrics === 'boolean') state.settings.statusLyrics = settings.statusLyrics;
     if (typeof settings.lyricsTranslation === 'boolean') state.settings.lyricsTranslation = settings.lyricsTranslation;
     if (typeof settings.allowSimultaneousPlayback === 'boolean') state.settings.allowSimultaneousPlayback = settings.allowSimultaneousPlayback;
@@ -831,9 +833,14 @@
 
   function applyTheme() {
     const theme = state.settings.theme || 'system';
-    const uiStyle = state.settings.uiStyle === 'material3' ? 'material3' : 'classic';
+    const uiStyle = ['classic', 'material3', 'immersive', 'swiss'].includes(state.settings.uiStyle) ? state.settings.uiStyle : 'classic';
+    const changed = document.documentElement.dataset.ui !== uiStyle;
     document.documentElement.dataset.theme = theme;
     document.documentElement.dataset.ui = uiStyle;
+    if (changed && $('#player-sheet')) {
+      arrangePlayer();
+      if ($('#tab-content').dataset.page === 'listen') renderTab();
+    }
     if (state.fullPlayer && state.media.track) updateSeekWave(state.media.track.id);
     $$('.theme-picker button[data-theme-choice]').forEach(button => {
       const selected = button.dataset.themeChoice === theme;
@@ -849,12 +856,18 @@
   }
 
   function syncSystemChrome() {
-    const dark = state.settings.theme === 'dark'
+    const dark = (state.settings.uiStyle === 'immersive' && (state.fullPlayer || $('#app')?.classList.contains('has-home-reel'))) || state.settings.theme === 'dark'
       || (state.settings.theme === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     const metaTheme = $('meta[name="theme-color"]');
     if (metaTheme) {
-      const material3 = state.settings.uiStyle === 'material3';
-      metaTheme.setAttribute('content', material3 ? (dark ? '#121318' : '#fbf8ff') : (dark ? '#121211' : '#f6f5f1'));
+      const uiStyle = state.settings.uiStyle;
+      const colors = {
+        classic: ['#f6f5f1', '#121211'],
+        material3: ['#fbf8ff', '#121318'],
+        immersive: ['#f8f5f1', '#111024'],
+        swiss: ['#f6f3eb', '#1c1a18']
+      };
+      metaTheme.setAttribute('content', (colors[uiStyle] || colors.classic)[dark ? 1 : 0]);
     }
     if (!window.Native || typeof window.Native.chrome !== 'function') return;
     try { window.Native.chrome(!!dark); } catch (_) {}
@@ -1038,6 +1051,7 @@
       img.alt = '';
       img.loading = 'lazy';
       img.decoding = 'async';
+      img.draggable = false;
       img.referrerPolicy = 'no-referrer';
       img.src = safe;
       img.onerror = () => img.remove();
@@ -1132,39 +1146,96 @@
   }
 
   function renderFeature(target, subtitle, click) {
-    const artworkUrl = sizedArtwork(target.artwork, 110);
+    const artworkUrl = sizedArtwork(target.artwork, hasPlayerDeck() ? 460 : 110);
     const card = element('button', `feature-card${artworkUrl ? ' has-art' : ''}`);
     card.type = 'button';
-    card.setAttribute('aria-label', target.actionLabel || target.title);
+    card.dataset.featureKind = target.kind;
+    card.setAttribute('aria-label', [target.actionLabel, target.title].filter(Boolean).join(' · '));
     const art = element('span', 'feature-art');
     setIcon(art, 'music');
     if (artworkUrl) {
       const image = document.createElement('img');
+      image.draggable = false;
       image.className = 'feature-cover'; image.alt = ''; image.decoding = 'async'; image.src = artworkUrl; image.referrerPolicy = 'no-referrer';
       image.onerror = () => image.remove(); art.append(image);
     }
     const copy = element('span', 'feature-copy');
     copy.append(element('span', 'eyebrow', target.eyebrow || 'TODAY’S MUSIC'), element('h2', '', target.title), element('p', '', subtitle || ''));
-    const play = element('span', 'feature-play'); setIcon(play, 'play');
+    const play = element('span', 'feature-play');
+    setIcon(play, hasPlayerDeck() && target.kind === 'playlist' ? 'queue' : 'play');
     card.append(art, copy, play); card.addEventListener('click', click);
     return card;
   }
 
-  function renderListen() {
-    const root = $('#tab-content');
-    const greeting = element('p', 'greeting', state.account ? `欢迎回来，${displayName()}` : '今天想听点什么？');
-    root.append(greeting);
+  function renderHomeFeature(playlist, index) {
+    const song = state.home.songs[0];
+    const swiss = state.settings.uiStyle === 'swiss';
+    const featured = playlist
+      ? { kind: 'playlist', title: playlist.name, artwork: playlist.artwork, eyebrow: '为你挑选', actionLabel: '打开歌单' }
+      : { kind: 'songs', title: swiss ? '每日推荐' : song.title, artwork: song.artwork, eyebrow: '每日推荐', actionLabel: '播放推荐歌曲' };
+    if (state.settings.uiStyle === 'immersive') {
+      featured.eyebrow = `${playlist ? 'FOR YOU' : 'DAILY MIX'} / ${String(index + 1).padStart(2, '0')}`;
+    }
+    const subtitle = playlist
+      ? [playlist.count ? playlist.count + ' 首歌曲' : '精选歌单', playlist.creator].filter(Boolean).join(' · ')
+      : song.artist;
+    const action = playlist ? () => openPlaylist(playlist.id) : () => playTracks(state.home.songs, 0);
+    return renderFeature(featured, subtitle, action);
+  }
+
+  function renderHomeReel() {
+    const reel = element('section', 'home-reel');
+    reel.setAttribute('aria-label', '为你推荐');
+    reel.setAttribute('data-swipe-exclude', '');
+    const slides = element('div', 'home-slides');
+    const dots = element('div', 'home-dots');
+    const items = state.home.playlists.slice(0, state.home.songs.length ? 3 : 4);
+    if (state.home.songs.length) items.push(null);
+    let current = Math.min(state.homeSlide, items.length - 1);
+    items.forEach((playlist, index) => {
+      const card = renderHomeFeature(playlist, index);
+      slides.append(card);
+      if (items.length === 1) return;
+      const dot = element('button', 'home-dot');
+      dot.type = 'button';
+      dot.setAttribute('aria-label', `显示第 ${index + 1} 项，${playlist ? playlist.name : '每日推荐'}`);
+      dot.setAttribute('aria-current', String(index === current));
+      dot.addEventListener('click', () => slides.scrollTo({
+        left: index * slides.clientWidth,
+        behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+      }));
+      dots.append(dot);
+    });
+    // Restore the selected feature after returning from a playlist.
+    if (current) requestAnimationFrame(() => {
+      if (slides.isConnected) slides.scrollLeft = current * slides.clientWidth;
+    });
+    slides.addEventListener('scroll', () => {
+      const next = Math.round(slides.scrollLeft / slides.clientWidth);
+      if (next === current || !dots.children[next]) return;
+      dots.children[current].setAttribute('aria-current', 'false');
+      dots.children[next].setAttribute('aria-current', 'true');
+      current = next;
+      state.homeSlide = current;
+    }, { passive: true });
+    reel.append(slides, dots);
+    return reel;
+  }
+
+  function renderListen(root) {
+    const swiss = state.settings.uiStyle === 'swiss';
+    const firstSong = state.home.songs[0];
+    const firstPlaylist = state.home.playlists[0];
+    const featured = firstPlaylist || firstSong;
+    if (!hasPlayerDeck() || !featured) {
+      root.append(element('p', 'greeting', state.account ? `欢迎回来，${displayName()}` : '今天想听点什么？'));
+    }
     if (state.homeLoading) root.append(loadingState('正在为你整理音乐…'));
     if (state.homeError) root.append(emptyState('暂时无法加载', '检查网络连接后，可以重新获取推荐内容。', '重新加载', () => loadHome(true)));
 
-    const firstPlaylist = state.home.playlists[0];
-    const firstSong = state.home.songs[0];
-    if (firstPlaylist || firstSong) {
-      const featured = firstPlaylist
-        ? { title: firstPlaylist.name, artwork: firstPlaylist.artwork, eyebrow: '为你挑选', actionLabel: '打开歌单' }
-        : { title: firstSong.title, artwork: firstSong.artwork, eyebrow: '每日推荐', actionLabel: '播放推荐歌曲' };
-      const action = firstPlaylist ? () => openPlaylist(firstPlaylist.id) : () => playTracks(state.home.songs, 0);
-      root.append(renderFeature(featured, firstPlaylist ? `${firstPlaylist.count ? firstPlaylist.count + ' 首歌曲' : '精选歌单'}${firstPlaylist.creator ? ` · ${firstPlaylist.creator}` : ''}` : firstSong.artist, action));
+    if (featured) {
+      if (state.settings.uiStyle === 'immersive' && !state.homeLoading && !state.homeError) root.append(renderHomeReel());
+      else root.append(renderHomeFeature(swiss && firstSong ? null : firstPlaylist, 0));
     } else if (!state.homeLoading && !state.homeError && !state.account) {
       const login = element('section', 'login-hero');
       login.append(element('h2', '', '连接你的音乐世界'), element('p', '', '登录网易云音乐后，可以在这里查看你的歌单、每日推荐和收藏。'));
@@ -1179,22 +1250,27 @@
       const grid = section('精选歌单', '', null, null);
       const rail = element('div', 'card-rail');
       state.home.playlists.slice(0, 12).forEach(item => rail.append(renderPlaylistCard(item, false)));
+      grid.wrap.classList.add('home-playlists');
       grid.wrap.append(rail); root.append(grid.wrap);
       if (state.home.playlists.length >= 2) {
         const quick = section('快速打开', '', null, null);
         const quickGrid = element('div', 'quick-grid');
         state.home.playlists.slice(0, 4).forEach(item => quickGrid.append(renderPlaylistCard(item, true)));
+        quick.wrap.classList.add('home-quick');
         quick.wrap.append(quickGrid); root.append(quick.wrap);
       }
     }
     if (state.home.songs.length) {
-      const songs = section('每日推荐', '来自网易云音乐的真实推荐', null, null);
-      songs.wrap.append(renderSongList(state.home.songs.slice(0, 12), { duration: true, actions: true })); root.append(songs.wrap);
+      const tracks = state.home.songs.slice(0, 12);
+      const songs = section(swiss ? '今日曲目' : '每日推荐', hasPlayerDeck() ? '' : '来自网易云音乐的真实推荐');
+      songs.wrap.classList.add('home-songs');
+      if (swiss) songs.heading.prepend(element('span', 'daily-range', '01 — ' + String(tracks.length).padStart(2, '0')));
+      songs.wrap.append(renderSongList(tracks, { duration: true, actions: true }));
+      root.insertBefore(songs.wrap, swiss ? root.querySelector('.home-playlists') : null);
     }
   }
 
-  function renderLibrary() {
-    const root = $('#tab-content');
+  function renderLibrary(root) {
     const recent = section('最近播放', '', '已播歌曲', () => openRecentHistory());
     if (state.recentHistoryLoading && !state.recentHistory.length) {
       recent.wrap.append(loadingState('正在读取本机播放记录…'));
@@ -1253,8 +1329,7 @@
     const account = element('button', 'secondary-button library-account-button'); account.type = 'button'; account.textContent = '账号与音源设置'; account.addEventListener('click', () => openAccount()); root.append(account);
   }
 
-  function renderSearch() {
-    const root = $('#tab-content');
+  function renderSearch(root) {
     const form = element('form', 'search-form'); form.setAttribute('role', 'search');
     const searchIcon = document.createElement('span'); setIcon(searchIcon, 'search'); form.append(searchIcon);
     const input = document.createElement('input'); input.id = 'search-input'; input.type = 'search'; input.autocomplete = 'off'; input.placeholder = '搜索歌曲、专辑、歌单'; input.value = state.searchQuery; input.setAttribute('aria-label', '搜索音乐');
@@ -1278,10 +1353,11 @@
     providerRow.append(provider); root.append(providerRow);
 
     const types = state.searchProvider === 'qq' ? [['songs','歌曲']] : [['songs','歌曲'],['playlists','歌单'],['albums','专辑'],['artists','艺人']];
-    if (!types.some(([value]) => value === state.searchType)) state.searchType = 'songs';
+    const searchType = types.some(([value]) => value === state.searchType) ? state.searchType : 'songs';
+    if (root.id === 'tab-content') state.searchType = searchType;
     const tabRow = element('div', 'search-tabs');
     types.forEach(([value,label]) => {
-      const button = element('button', `search-tab${state.searchType === value ? ' is-selected' : ''}`, label); button.type = 'button';
+      const button = element('button', `search-tab${searchType === value ? ' is-selected' : ''}`, label); button.type = 'button';
       button.addEventListener('click', () => { state.searchType = value; renderTab(); if (state.searchQuery.trim()) runSearch(state.searchQuery.trim()); }); tabRow.append(button);
     });
     root.append(tabRow);
@@ -1300,7 +1376,7 @@
     }
     if (!state.searchLoading && !state.searchError && state.searchResults) {
       const data = state.searchResults;
-      if (state.searchType === 'songs') {
+      if (searchType === 'songs') {
         const tracks = data.songs || [];
         if (tracks.length) root.append(renderSongList(tracks, { duration: true, actions: true }));
         else {
@@ -1311,7 +1387,7 @@
           root.append(none);
         }
       } else {
-        const key = state.searchType;
+        const key = searchType;
         const items = data[key] || [];
         if (key === 'playlists' && items.length) {
           const rail = element('div', 'card-rail'); items.forEach(item => rail.append(renderPlaylistCard(item, false))); root.append(rail);
@@ -1723,11 +1799,28 @@
     else root.append(emptyState('歌单里没有歌曲', '音乐平台没有返回可播放曲目。', null, null));
   }
 
+  // A swipe can draw an adjacent page without selecting a tab, changing focus or saving scroll.
+  function renderTabBody(root, tab) {
+    root.dataset.tab = tab;
+    root.dataset.page = tab;
+    if (tab === 'listen') renderListen(root);
+    else if (tab === 'library') renderLibrary(root);
+    else renderSearch(root);
+    root.toggleAttribute('data-reel', !!root.querySelector('.home-reel'));
+  }
+
+  function syncTabHeader(content) {
+    const app = $('#app');
+    const overCover = content.hasAttribute('data-reel') && content.scrollTop <= 40;
+    if (overCover === app.classList.contains('has-home-reel')) return;
+    app.classList.toggle('has-home-reel', overCover);
+    syncSystemChrome();
+  }
+
   function renderTab(preserveScroll) {
     const root = $('#tab-content');
     const previousScrollTop = preserveScroll === false ? 0 : root.scrollTop;
-    const titleMap = { listen: ['为你精选','听听'], library: ['你的音乐','我的'], search: ['找到下一首','搜索'] };
-    const title = titleMap[state.tab];
+    const title = tabTitles[state.tab];
     $('#top-eyebrow').textContent = title[0]; $('#top-title').textContent = title[1];
     $$('.tab-item').forEach(button => {
       const active = button.dataset.tab === state.tab;
@@ -1737,11 +1830,14 @@
       else button.removeAttribute('aria-current');
     });
     root.replaceChildren();
-    if (state.playlist || state.playlistLoading || state.playlistError) renderPlaylistPage();
-    else if (state.tab === 'listen') renderListen();
-    else if (state.tab === 'library') renderLibrary();
-    else renderSearch();
+    if (state.playlist || state.playlistLoading || state.playlistError) {
+      root.dataset.tab = state.tab;
+      root.dataset.page = 'detail';
+      root.removeAttribute('data-reel');
+      renderPlaylistPage();
+    } else renderTabBody(root, state.tab);
     root.scrollTop = previousScrollTop;
+    syncTabHeader(root);
   }
 
   function changeTab(tab, options) {
@@ -1756,8 +1852,12 @@
     state.tab = tab; renderTab(false);
     const scrollTop = options && Number.isFinite(options.scrollTop) ? Math.max(0, options.scrollTop) : 0;
     $('#tab-content').scrollTop = scrollTop;
+    syncTabHeader($('#tab-content'));
     state.tabScrollTop[tab] = scrollTop;
-    if (tab === 'library') { loadLibrary(); loadRecentHistory(true, 20); }
+    if (tab === 'library') {
+      loadLibrary();
+      if (!state.recentHistoryLoading) loadRecentHistory(true, 20);
+    }
     if (tab === 'listen') loadHome();
   }
 
@@ -1766,6 +1866,16 @@
       cancelSpring(node);
       node.remove();
     });
+  }
+
+  function tabMotionLayer(content) {
+    return state.settings.uiStyle === 'immersive' ? $('#tab-stage') : content;
+  }
+
+  function setTabShade(page, overCover, scrollTop) {
+    if (state.settings.uiStyle !== 'immersive') return;
+    page.classList.toggle('is-over-cover', overCover);
+    page.style.setProperty('--shade-top', scrollTop + 'px');
   }
 
   function createTabGhost(content, offsetX) {
@@ -1788,27 +1898,72 @@
     const inner = element('div','tab-page-ghost-inner');
     inner.style.padding = `${style.paddingTop} ${style.paddingRight} ${style.paddingBottom} ${style.paddingLeft}`;
     inner.style.transform = `translate3d(0,${-content.scrollTop}px,0)`;
+    const rails = $$('.home-slides,.card-rail,.recent-track-rail,.search-tabs', content)
+      .map(rail => [rail, rail.scrollLeft]);
     Array.from(content.childNodes).forEach(node => inner.append(node));
     ghost.append(inner);
+    setTabShade(ghost, $('#app').classList.contains('has-home-reel'), 0);
     ghost.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
     ghost.querySelectorAll('[tabindex]').forEach(node => node.removeAttribute('tabindex'));
     $('#app').append(ghost);
+    for (const [rail, left] of rails) if (left) rail.scrollLeft = left;
     return ghost;
+  }
+
+  // Keep the adjacent tab exactly one viewport away throughout the drag and its rebound.
+  function positionTabPreview(gesture, content, x) {
+    const direction = -Math.sign(x);
+    const tab = direction && tabOrder[tabOrder.indexOf(state.tab) + direction];
+    if (gesture.preview && gesture.preview.dataset.tab !== tab) {
+      gesture.preview.remove();
+      gesture.preview = null;
+    }
+    if (!tab) return;
+    const width = gesture.width;
+    if (!gesture.preview) {
+      const preview = element('div', 'tab-page-ghost tab-content');
+      preview.inert = true;
+      preview.setAttribute('aria-hidden', 'true');
+      Object.assign(preview.style, {
+        position: 'absolute', top: content.offsetTop + 'px', left: content.offsetLeft + 'px',
+        width: width + 'px', height: content.clientHeight + 'px', overflow: 'hidden'
+      });
+      gesture.preview = preview;
+      gesture.previewOffset = direction * width;
+      const draw = () => {
+        preview.replaceChildren();
+        renderTabBody(preview, tab);
+        preview.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
+        preview.scrollTop = state.tabScrollTop[tab] || 0;
+        setTabShade(preview, preview.hasAttribute('data-reel') && preview.scrollTop <= 40, preview.scrollTop);
+      };
+      // Warm the same read-only data a first visit to the library would request.
+      const firstVisit = tab === 'library' && (!state.recentHistoryLoaded || (state.account && !state.libraryLoaded));
+      if (firstVisit) {
+        Promise.all([loadLibrary(), loadRecentHistory(false, 20)]).then(() => {
+          if (tabGesture === gesture && gesture.preview === preview && preview.isConnected) draw();
+        });
+      }
+      $('#app').append(preview);
+      draw();
+    }
+    setMotionPosition(gesture.preview, x + gesture.previewOffset, 0);
   }
 
   function navigateTab(tab, direction, velocityX, focusSearch) {
     if (!tabOrder.includes(tab)) return;
     const content = $('#tab-content');
+    const layer = tabMotionLayer(content);
     removeTabGhosts();
     if (tab === state.tab && !state.playlist && !state.playlistLoading && !state.playlistError) {
       const wasInFlight = tabTransitionInFlight;
       if (wasInFlight) {
         const generation = ++tabTransitionGeneration;
         tabTransitionInFlight = false;
-        const current = cancelSpring(content);
-        springTo(content,0,0,current.vx,current.vy,() => {
+        const current = cancelSpring(layer);
+        springTo(layer,0,0,current.vx,current.vy,() => {
           if (generation !== tabTransitionGeneration) return;
-          content.style.opacity='1'; content.style.willChange='';
+          layer.style.opacity='1'; layer.style.willChange='';
           if (tab === 'search' && focusSearch) setTimeout(() => {
             if (generation === tabTransitionGeneration && state.tab === 'search') $('#search-input')?.focus({preventScroll:true});
           },40);
@@ -1821,8 +1976,8 @@
     const toIndex = tabOrder.indexOf(tab);
     if (state.playlist || state.playlistLoading || state.playlistError || fromIndex === toIndex) {
       ++tabTransitionGeneration; tabTransitionInFlight = false;
-      cancelSpring(content);
-      setMotionPosition(content,0,0); content.style.opacity='1'; content.style.willChange='';
+      cancelSpring(layer);
+      setMotionPosition(layer,0,0); layer.style.opacity='1'; layer.style.willChange='';
       changeTab(tab, { scrollTop: state.tabScrollTop[tab] || 0 });
       if (tab === 'search' && focusSearch) setTimeout(() => { if (state.tab === 'search') $('#search-input')?.focus({preventScroll:true}); },40);
       return;
@@ -1830,31 +1985,31 @@
     const motionReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (motionReduced) {
       ++tabTransitionGeneration; tabTransitionInFlight = false;
-      cancelSpring(content); setMotionPosition(content,0,0); content.style.opacity='1'; content.style.willChange='';
+      cancelSpring(layer); setMotionPosition(layer,0,0); layer.style.opacity='1'; layer.style.willChange='';
       changeTab(tab, { scrollTop: state.tabScrollTop[tab] || 0 });
       if (tab === 'search' && focusSearch) setTimeout(() => { if (state.tab === 'search') $('#search-input')?.focus({preventScroll:true}); },40);
       return;
     }
     const actualDirection = direction || Math.sign(toIndex - fromIndex);
-    const width = Math.max(content.clientWidth, window.innerWidth || 1);
+    const width = content.clientWidth || window.innerWidth || 1;
     const outgoingX = -actualDirection * width;
     const generation = ++tabTransitionGeneration;
     tabTransitionInFlight = true;
     if (!state.playlist && !state.playlistLoading && !state.playlistError) state.tabScrollTop[state.tab] = content.scrollTop;
     const destinationScroll = state.tabScrollTop[tab] || 0;
-    const current = cancelSpring(content);
+    const current = cancelSpring(layer);
     const ghost = createTabGhost(content,current.x);
-    content.style.willChange = 'transform, opacity';
+    layer.style.willChange = 'transform, opacity';
     const incomingX = current.x + actualDirection * width;
     changeTab(tab,{scrollTop:destinationScroll,skipSavePreviousScroll:true});
-    setMotionPosition(content,incomingX,0);
+    setMotionPosition(layer,incomingX,0);
     setMotionPosition(ghost,current.x,0);
     const initialVelocity = Number(velocityX)||current.vx;
     springTo(ghost,outgoingX,0,tabSpringVelocity(initialVelocity,current.x,outgoingX),0,() => ghost.remove());
-    springTo(content,0,0,tabSpringVelocity(initialVelocity,incomingX,0),0,() => {
+    springTo(layer,0,0,tabSpringVelocity(initialVelocity,incomingX,0),0,() => {
       if (generation !== tabTransitionGeneration) return;
-      content.style.opacity='1';
-      content.style.willChange='';
+      layer.style.opacity='1';
+      layer.style.willChange='';
       tabTransitionInFlight=false;
       if (tab === 'search' && focusSearch) setTimeout(() => {
         if (generation === tabTransitionGeneration && state.tab === 'search' && !tabTransitionInFlight) $('#search-input')?.focus({preventScroll:true});
@@ -1869,6 +2024,7 @@
     try {
       const response = await request('home', {});
       state.home = { playlists: extractPlaylists(response), songs: extractSongs(response, 'netease') };
+      state.homeSlide = 0;
       state.homeLoaded = true;
     } catch (_) { state.homeError = true; }
     finally { state.homeLoading = false; if (!state.playlist && state.tab === 'listen') renderTab(); }
@@ -2310,6 +2466,89 @@
     try { window.Native.command(JSON.stringify(command)); } catch (_) { showToast('播放器暂时无法响应'); }
   }
 
+  let playerVolume;
+
+  function hasPlayerDeck() {
+    return state.settings.uiStyle === 'immersive' || state.settings.uiStyle === 'swiss';
+  }
+
+  // Move the existing nodes, keeping the range, gesture handlers and bridge bindings intact.
+  // The two new layouts keep transport controls reachable while lyrics or queue is open.
+  function arrangePlayer() {
+    const sheet = $('#player-sheet');
+    const overview = $('#player-overview');
+    const controls = $('.player-controls');
+    const tabs = $('#player-view-switch');
+    const transport = $('.transport-row');
+    const cover = $('#player-artwork');
+    const wrap = $('.player-artwork-wrap');
+    const deck = hasPlayerDeck();
+    playerVolume?.close();
+    if (deck) {
+      overview.setAttribute('role', 'tabpanel');
+      overview.setAttribute('aria-labelledby', 'cover-tab');
+      sheet.append(controls, tabs);
+      tabs.prepend($('#mode-button'));
+      $('.player-topline').append($('#player-track-more'));
+    } else {
+      overview.removeAttribute('role');
+      overview.removeAttribute('aria-labelledby');
+      transport.prepend($('#mode-button'));
+      transport.append($('#player-track-more'));
+      overview.append(controls);
+      $('#player-main').insertBefore(tabs, $('#player-pager'));
+    }
+    if (state.settings.uiStyle === 'immersive') sheet.prepend(cover);
+    else wrap.prepend(cover);
+    $('#player-scroll').scrollTop = 0;
+    if (deck && state.media.track) {
+      updateDeckTrack(state.media.track);
+      updateDeckNumber();
+      updateDeckCaption(state.lyricsIndex);
+      playerVolume?.sync(state.media);
+      updateProgress();
+    }
+    resetPlayerPanels();
+    if (state.fullPlayer) updateLyricsActive(true);
+  }
+
+  function updateDeckTrack(track) {
+    const name = track?.album || track?.title || 'YesPlayMusic';
+    const heading = $('#edition-title');
+    heading.textContent = name;
+    heading.classList.toggle('is-long', name.length > 10);
+    heading.classList.toggle('is-cjk', /[^\x00-\x7f]/.test(name));
+    $('#deck-track').textContent = track ? [track.title, track.artist].filter(Boolean).join(' · ') : '';
+  }
+
+  function updateDeckNumber() {
+    const index = state.media.index;
+    const number = index >= 0 ? String(index + 1).padStart(2, '0') : '—';
+    const badge = $('#edition-number');
+    if (badge.textContent === number) return;
+    badge.textContent = number;
+    badge.classList.toggle('is-long', number.length > 2);
+    $('#edition-code').textContent = 'YPM–' + number;
+  }
+
+  function updateDeckCaption(index) {
+    if (state.settings.uiStyle !== 'immersive') return;
+    const line = state.media.track && state.lyrics[index];
+    const main = line?.text || (state.lyricsLoading ? '正在获取歌词…' :
+      state.lyrics.length ? '前奏' : '暂无可同步的歌词');
+    const sub = state.settings.lyricsTranslation !== false && line?.translation || '';
+    const caption = $('#player-caption');
+    if (caption.firstElementChild.textContent !== main) caption.firstElementChild.textContent = main;
+    if (caption.lastElementChild.textContent !== sub) caption.lastElementChild.textContent = sub;
+  }
+
+  function showPlayerPanel(view) {
+    if (!hasPlayerDeck()) { setPlayerView(view); return; }
+    if (state.playerExpanded && state.playerView === view) { collapsePlayerPanels(); return; }
+    setPlayerView(view, {instant: !state.playerExpanded});
+    if (!state.playerExpanded) settlePlayerOverview(playerExpandedTop());
+  }
+
   function openPlayer() {
     const overlay = $('#player-overlay'); const sheet = $('#player-sheet');
     const wasVisible = overlay.classList.contains('is-open');
@@ -2323,6 +2562,10 @@
     $('#player-scrim').style.opacity = '';
     const current = cancelSpring(sheet);
     state.fullPlayer = true;
+    if (!wasVisible && hasPlayerDeck()) {
+      $('#player-scroll').scrollTop = 0;
+      state.playerView = 'lyrics';
+    }
     if (state.media.track) updateSeekWave(state.media.track.id);
     resetPlayerPanels();
     updateLyricsActive(true);
@@ -2335,6 +2578,7 @@
   }
 
   function closePlayer(velocityY) {
+    playerVolume?.close();
     state.playerDetailLookup = null;
     const overlay = $('#player-overlay'); const sheet = $('#player-sheet');
     if (!state.fullPlayer && !overlay.classList.contains('is-open')) return false;
@@ -2390,6 +2634,7 @@
   }
 
   function handleBack() {
+    if (playerVolume?.close()) return true;
     if (standbyActive()) { closeStandby(); return true; }
     if (trackActions) {
       if (trackActions.view !== 'menu') { trackActions.view = 'menu'; renderTrackActions(); }
@@ -2429,6 +2674,7 @@
       state.playlist = null; state.playlistId = null; state.playlistLoading = false; state.playlistError = false;
       renderTab();
       $('#tab-content').scrollTop = state.playlistOriginScrollTop;
+      syncTabHeader($('#tab-content'));
       return true;
     }
     return false;
@@ -2674,6 +2920,17 @@
       return;
     }
     if (!hasTrack) {
+      if (lastTrackSignature) {
+        updateArt($('#player-artwork'), '', 360);
+        $('#player-title').textContent = currentTrackTitle(null);
+        $('#player-artist').textContent = '从我的或搜索中选择一首歌';
+        $('#player-album-line').hidden = true;
+        $('#player-source-top').textContent = '';
+        $('#player-source').textContent = '—';
+        updateDeckTrack(null);
+        updateDeckCaption(-1);
+        if (state.fullPlayer) closePlayer();
+      }
       lastTrackSignature = '';
       updateMiniSubtitle(-1);
       if (state.favorite.key) invalidateFavoriteStatus(false);
@@ -2692,8 +2949,13 @@
       $('#player-album-line').hidden = !track.album;
       updateArt($('#mini-art'), track.artwork, 43);
       updateArt($('#player-artwork'), track.artwork, 360);
+      updateDeckTrack(track);
       if (state.fullPlayer) updateSeekWave(track.id);
       if (favoriteTrackKey(track) !== state.favorite.key) loadFavoriteStatus(track);
+    }
+    if (hasPlayerDeck()) {
+      updateDeckNumber();
+      playerVolume?.sync(state.media);
     }
     const showPause = playToggleState(state.media);
     setToggleIcon($('#mini-toggle'), showPause ? 'pause' : 'play');
@@ -2726,7 +2988,7 @@
   // The service exposes time, not PCM. Use the song ID for a stable decorative
   // contour; the native slider alone determines progress and seek position.
   function updateSeekWave(id) {
-    if (state.settings.uiStyle !== 'classic') return;
+    if (!['classic', 'swiss'].includes(state.settings.uiStyle)) return;
     const wave = $('.seek-wave');
     if (wave.dataset.track === id) return;
     wave.dataset.track = id;
@@ -2744,7 +3006,9 @@
   }
 
   function paintSeek(slider, position, duration) {
-    slider.parentElement.style.setProperty('--progress', `${duration ? position / duration * 100 : 0}%`);
+    const percentage = `${duration ? Math.min(1, position / duration) * 100 : 0}%`;
+    slider.parentElement.style.setProperty('--progress', percentage);
+    if (hasPlayerDeck()) $('#mini-player').style.setProperty('--mini-progress', percentage);
     const elapsed = formatTime(position);
     slider.setAttribute('aria-valuetext', `${elapsed} / ${formatTime(duration)}`);
     $('#elapsed-time').textContent = elapsed;
@@ -3659,6 +3923,7 @@
   function renderLyrics() {
     syncStandby();
     updateMiniSubtitle();
+    updateDeckCaption(state.lyricsIndex);
     const list = $('#lyrics-lines');
     if (!list) return;
     list.replaceChildren();
@@ -3703,6 +3968,7 @@
     const index = state.lyrics.length && window.YPMLyrics ? window.YPMLyrics.activeIndex(state.lyrics,mediaPosition()) : -1;
     if (standbyActive()) { standby.setLine(index); return; }
     updateMiniSubtitle(index);
+    if (force || index !== state.lyricsIndex) updateDeckCaption(index);
     if (!state.lyrics.length) return;
     if (index === state.lyricsIndex && !force) return;
     state.lyricsIndex = index;
@@ -3782,6 +4048,7 @@
     const show = standbyQuery.matches;
     if (!standby || show === standby.active) return;
     if (show) {
+      playerVolume?.close();
       const focused = document.activeElement;
       if (focused && focused.matches && focused.matches('input,textarea')) focused.blur();
       document.body.classList.add('is-standby');
@@ -3933,15 +4200,27 @@
   }
 
   function playerExpandedTop() {
-    const scroll = $('#player-scroll');
     return $('#player-overview').offsetHeight;
   }
 
-  function syncPlayerExpansion() {
+  function syncPlayerExpansion(force) {
     const scroll = $('#player-scroll');
     const threshold = playerExpandedTop();
+    const wasExpanded = state.playerExpanded;
     state.playerExpanded = threshold > 0 && scroll.scrollTop >= threshold - 3;
+    if (!force && wasExpanded === state.playerExpanded) return;
     scroll.classList.toggle('is-expanded',state.playerExpanded);
+    const deck = hasPlayerDeck();
+    $('#player-sheet').classList.toggle('deck-expanded', deck && state.playerExpanded);
+    const outgoing = state.playerExpanded ? $('#player-overview') : $('#player-pager');
+    if (deck && outgoing.contains(document.activeElement)) {
+      $(state.playerExpanded ? '#' + state.playerView + '-tab' : '#cover-tab').focus({ preventScroll: true });
+    }
+    $('#player-overview').inert = deck && state.playerExpanded;
+    $('#player-pager').inert = deck && !state.playerExpanded;
+    $('#cover-tab').setAttribute('aria-selected', String(deck && !state.playerExpanded));
+    $('#player-collapse').setAttribute('aria-label', deck && state.playerExpanded ? '返回封面' : '收起播放器');
+    syncPlayerViewTabs();
     $('.player-context').textContent = state.playerExpanded ? (state.playerView === 'queue' ? '播放列表' : '歌词') : '正在播放';
   }
 
@@ -3957,6 +4236,13 @@
 
   function collapsePlayerPanels() { settlePlayerOverview(0); }
 
+  function coverSwipeCommand(dx, width, velocity) {
+    const distance = Math.abs(dx);
+    const flick = distance >= 24 && dx * velocity > 0 && Math.abs(velocity) > 620;
+    if (!flick && distance < Math.max(48, width * .19)) return '';
+    return dx < 0 ? 'next' : 'previous';
+  }
+
   function installPlayerExpansion() {
     const scroll = $('#player-scroll');
     let frame = 0;
@@ -3964,7 +4250,7 @@
       const expanded = state.playerExpanded;
       const padding = getComputedStyle(scroll);
       const height = scroll.clientHeight - parseFloat(padding.paddingTop) - parseFloat(padding.paddingBottom)
-        - $('#player-view-switch').offsetHeight - 4;
+        - (hasPlayerDeck() ? 0 : $('#player-view-switch').offsetHeight + 4);
       scroll.style.setProperty('--player-panel-height',`${Math.max(200,height)}px`);
       if (expanded) scroll.scrollTop = playerExpandedTop();
       syncPlayerExpansion();
@@ -3986,6 +4272,17 @@
       if (!gesture || gesture.pointerId !== event.pointerId) return;
       const current = gesture; gesture = null;
       if (current.host.hasPointerCapture(event.pointerId)) current.host.releasePointerCapture(event.pointerId);
+      if (current.axis === 'horizontal') {
+        overview.style.transform = '';
+        suppressClickUntil = performance.now() + 400;
+        if (cancelled || !state.fullPlayer || !hasPlayerDeck() || current.track !== favoriteTrackKey(state.media.track)) return;
+        const dx = event.clientX - current.startX;
+        const velocity = performance.now() - current.samples[current.samples.length - 1].t < 110
+          ? gestureVelocity(current.samples, 'x') : 0;
+        const type = coverSwipeCommand(dx, overview.clientWidth, velocity);
+        if (type) sendCommand(type === 'previous' ? { type, skipRestart: true } : { type });
+        return;
+      }
       if (current.axis !== 'vertical') return;
       suppressClickUntil = performance.now() + 400;
       const velocity = gestureVelocity(current.samples,'y');
@@ -3999,10 +4296,12 @@
       host.addEventListener('pointerdown',event => {
         if (!state.fullPlayer || event.isPrimary === false) return;
         if (event.clientX < 20 || event.clientX > window.innerWidth - 20) return;
-        if (host === overview && event.target.closest('button,input')) return;
+        const cover = hasPlayerDeck() && !!event.target.closest('#player-show-lyrics,#player-caption');
+        if (event.target.closest('.forma-volume-panel') || (host === overview && !cover && event.target.closest('button,input'))) return;
         if (event.button !== undefined && event.button !== 0) return;
         suppressClickUntil = 0;
         gesture = {host,pointerId:event.pointerId,axis:'pending',startX:event.clientX,startY:event.clientY,
+          cover,track:cover ? favoriteTrackKey(state.media.track) : '',
           scrollTop:scroll.scrollTop,expanded:state.playerExpanded,samples:[{x:event.clientX,y:event.clientY,t:performance.now()}]};
       });
       host.addEventListener('pointermove',event => {
@@ -4010,13 +4309,23 @@
         const dx = event.clientX-gesture.startX; const dy = event.clientY-gesture.startY;
         if (gesture.axis === 'pending') {
           if (Math.max(Math.abs(dx),Math.abs(dy)) < 9) return;
-          if (Math.abs(dx) > Math.abs(dy)*1.15) { gesture = null; return; }
-          if (Math.abs(dy) <= Math.abs(dx)*1.15) return;
-          gesture.axis = 'vertical';
-          clearTimeout(playerScrollSettleTimer); scroll.style.scrollSnapType = 'none';
+          if (Math.abs(dx) > Math.abs(dy)*1.15) {
+            if (!gesture.cover || !gesture.track) { gesture = null; return; }
+            gesture.axis = 'horizontal';
+          } else {
+            if (Math.abs(dy) <= Math.abs(dx)*1.15) return;
+            gesture.axis = 'vertical';
+            clearTimeout(playerScrollSettleTimer); scroll.style.scrollSnapType = 'none';
+          }
           host.setPointerCapture(event.pointerId);
         }
         event.preventDefault(); sampleGesture(gesture,event.clientX,event.clientY);
+        if (gesture.axis === 'horizontal') {
+          if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            overview.style.transform = `translateX(${Math.sign(dx) * Math.min(20, Math.abs(dx) * .22)}px)`;
+          }
+          return;
+        }
         scroll.scrollTop = Math.max(0,Math.min(playerExpandedTop(),gesture.scrollTop-dy));
       },{passive:false});
       host.addEventListener('pointerup',event => finishOverview(event,false));
@@ -4035,21 +4344,24 @@
 
   function updatePlayerPanelSelection(view) {
     state.playerView = view;
-    syncPlayerExpansion();
+    syncPlayerExpansion(true);
     $('#player-main').classList.toggle('view-lyrics', view === 'lyrics');
     $('#player-main').classList.toggle('view-queue', view === 'queue');
-    $$('.view-switch').forEach(button => {
-      const selected = button.dataset.playerView === view;
-      button.classList.toggle('is-selected', selected);
-      button.setAttribute('aria-selected', String(selected));
-    });
-    updateLyricsTranslationToggle();
-    ['lyrics','queue'].forEach(name => {
+    ['lyrics', 'queue'].forEach(name => {
       const panel = $(`#${name}-panel`);
       panel.hidden = false;
       panel.inert = name !== view;
       panel.setAttribute('aria-hidden', String(name !== view));
     });
+  }
+
+  function syncPlayerViewTabs() {
+    $$('.view-switch').forEach(button => {
+      const selected = (!hasPlayerDeck() || state.playerExpanded) && button.dataset.playerView === state.playerView;
+      button.classList.toggle('is-selected', selected);
+      button.setAttribute('aria-selected', String(selected));
+    });
+    updateLyricsTranslationToggle();
   }
 
   function resetPlayerPanels() {
@@ -4206,6 +4518,7 @@
     return {
       track, queue, index: Number.isFinite(Number(value.index)) ? Number(value.index) : -1,
       playing: !!value.playing, buffering: !!value.buffering,
+      volume: Number.isFinite(value.volume) ? Math.max(0, Math.min(1, value.volume)) : 1,
       playWhenReady: value.playWhenReady === undefined ? undefined : !!value.playWhenReady,
       position: Math.max(0,Number(value.position)||0), duration: Math.max(0,Number(value.duration)||0),
       source: String(value.source||''), shuffle: !!value.shuffle, repeat: String(value.repeat||'off'),
@@ -4402,11 +4715,17 @@
       });
       return event.clientX >= shell.left && event.clientX <= shell.right && event.clientY >= rect.top && event.clientY < bottom;
     };
-    const settleHome = (velocityX) => {
-      const current = motionPosition(content);
-      springTo(content, 0, 0, tabSpringVelocity(velocityX,current.x,0), 0, () => {
-        content.style.opacity = '1';
-        content.style.willChange = '';
+    const settleHome = (velocityX, gesture) => {
+      const layer = tabMotionLayer(content);
+      const current = motionPosition(layer);
+      const velocity = tabSpringVelocity(velocityX, current.x, 0);
+      if (gesture?.preview) {
+        const preview = gesture.preview;
+        springTo(preview, gesture.previewOffset, 0, velocity, 0, () => preview.remove());
+      }
+      springTo(layer, 0, 0, velocity, 0, () => {
+        layer.style.opacity = '1';
+        layer.style.willChange = '';
         tabTransitionInFlight = false;
       });
     };
@@ -4419,13 +4738,15 @@
       tabTransitionGeneration += 1;
       tabTransitionInFlight = false;
       removeTabGhosts();
-      const current = cancelSpring(content);
-      content.style.opacity = '1';
+      const layer = tabMotionLayer(content);
+      cancelSpring(layer);
+      setMotionPosition(layer, 0, 0);
+      layer.style.opacity = '1';
       tabGesture = {
         pointerId:event.pointerId, axis:'pending', startX:event.clientX, startY:event.clientY,
-        offsetX:current.x, x:current.x, y:0, startTarget:event.target, samples:[{x:event.clientX,y:event.clientY,t:performance.now()}]
+        width:content.clientWidth || window.innerWidth || 1, startTarget:event.target, samples:[{x:event.clientX,y:event.clientY,t:performance.now()}]
       };
-      content.style.willChange = 'transform, opacity';
+      layer.style.willChange = 'transform';
     });
     surface.addEventListener('pointermove', event => {
       if (!tabGesture || tabGesture.pointerId !== event.pointerId) return;
@@ -4443,26 +4764,26 @@
       }
       if (tabGesture.axis !== 'horizontal') return;
       event.preventDefault();
-      const width = Math.max(content.clientWidth, window.innerWidth || 1);
+      const width = tabGesture.width;
       const index = tabOrder.indexOf(state.tab);
-      let x = tabGesture.offsetX + dx;
+      let x = dx;
       const atBoundary = (x > 0 && index === 0) || (x < 0 && index === tabOrder.length - 1);
       if (atBoundary) {
         const sign = Math.sign(x); const distance = Math.abs(x);
         x = sign * (width * 0.18) * (1 - Math.exp(-distance / (width * 0.18)));
-      } else x = Math.max(-width * 1.08,Math.min(width * 1.08,x));
-      tabGesture.x = x;
+      } else x = Math.max(-width, Math.min(width, x));
       sampleGesture(tabGesture,event.clientX,event.clientY);
-      setMotionPosition(content,x,0);
-      content.style.opacity = String(1 - Math.min(0.09,Math.abs(x) / width * 0.09));
+      positionTabPreview(tabGesture, content, x);
+      setMotionPosition(tabMotionLayer(content),x,0);
     }, { passive:false });
     const finish = (event, cancelled) => {
       if (!tabGesture || tabGesture.pointerId !== event.pointerId) return;
       const gesture = tabGesture; tabGesture = null;
       const dx = event.clientX - gesture.startX;
-      const velocityX = gestureVelocity(gesture.samples,'x');
+      const last = gesture.samples[gesture.samples.length - 1];
+      const velocityX = performance.now() - last.t < 110 ? gestureVelocity(gesture.samples, 'x') : 0;
       if (cancelled || gesture.axis !== 'horizontal') {
-        settleHome(0);
+        settleHome(0, gesture);
         return;
       }
       if (Math.abs(dx) > 10) {
@@ -4470,15 +4791,14 @@
         suppressClickTarget = gesture.startTarget;
       }
       const index = tabOrder.indexOf(state.tab);
-      const width = Math.max(content.clientWidth, window.innerWidth || 1);
-      // The in-flight page offset is visual continuity, not user input.
+      const width = gesture.width;
       const projected = dx + projectedTravel(velocityX,0.994);
       const threshold = Math.max(64,width * 0.23);
       const direction = projected < -threshold ? 1 : projected > threshold ? -1 : 0;
       const destinationIndex = index + direction;
-      if (direction && destinationIndex >= 0 && destinationIndex < tabOrder.length) {
+      if (direction && gesture.preview && gesture.preview.dataset.tab === tabOrder[destinationIndex]) {
         navigateTab(tabOrder[destinationIndex],direction,velocityX);
-      } else settleHome(velocityX);
+      } else settleHome(velocityX, gesture);
       setTimeout(() => {
         if (Date.now() >= suppressClickUntil) {
           suppressClickUntil = 0;
@@ -4489,7 +4809,14 @@
     };
     surface.addEventListener('pointerup', event => finish(event,false));
     surface.addEventListener('pointercancel', event => finish(event,true));
+    surface.addEventListener('lostpointercapture', event => {
+      if (event.target === surface) finish(event, true);
+    });
+    window.addEventListener('blur', () => {
+      if (tabGesture) finish(tabGesture, true);
+    });
     content.addEventListener('scroll', () => {
+      syncTabHeader(content);
       if (!tabTransitionInFlight && !state.playlist && !state.playlistLoading && !state.playlistError) state.tabScrollTop[state.tab] = content.scrollTop;
     }, { passive:true });
     surface.addEventListener('click', event => {
@@ -4745,7 +5072,15 @@
     }
     $('#mini-like').addEventListener('click',toggleFavorite);
     $('#player-like').addEventListener('click',toggleFavorite);
-    $('#player-collapse').addEventListener('click',() => closePlayer());
+    $('#player-collapse').addEventListener('click',() => {
+      if (hasPlayerDeck() && state.playerExpanded) collapsePlayerPanels();
+      else closePlayer();
+    });
+    $('#cover-tab').addEventListener('click',collapsePlayerPanels);
+    $('#deck-track').addEventListener('click',collapsePlayerPanels);
+    $('#player-show-lyrics').addEventListener('click',() => showPlayerPanel('lyrics'));
+    $('#player-caption').addEventListener('click',() => showPlayerPanel('lyrics'));
+    playerVolume = window.YPMVolume.create({button: $('#player-volume'), sendCommand});
     $('#mini-toggle').addEventListener('click',() => sendCommand({type:'toggle'}));
     $('#mini-queue').addEventListener('click',openQueueSheet);
     $('#queue-sheet-close').addEventListener('click',() => closeQueueSheet());
@@ -4758,7 +5093,7 @@
     $('#player-artist').addEventListener('click', () => openPlayerDetail('artist'));
     $('#player-album').addEventListener('click', () => openPlayerDetail('album'));
     $('#player-track-more').addEventListener('click',() => { if (state.media.track) openTrackActions(state.media.track); });
-    $$('.view-switch').forEach(button => button.addEventListener('click',() => setPlayerView(button.dataset.playerView)));
+    $$('.view-switch').forEach(button => button.addEventListener('click',() => showPlayerPanel(button.dataset.playerView)));
     $('#lyrics-translation-toggle').addEventListener('click',toggleLyricsTranslation);
     $('#tab-content').addEventListener('click',event => {
       const search = event.target.closest('[data-search-term]');
@@ -4786,6 +5121,7 @@
   function setupIcons() {
     $$('.tab-icon, .view-icon').forEach(node => setIcon(node,node.dataset.icon));
     setIcon($('#player-collapse'), 'down');
+    setIcon($('#cover-tab'), 'album');
     setIcon($('#player-like'), 'heart');
     setIcon($('#account-close'),'close');
     setToggleIcon($('#mini-toggle'),'play'); setIcon($('#mini-like'),'heart'); setIcon($('#mini-queue'),'queue'); setToggleIcon($('#player-toggle'),'play');

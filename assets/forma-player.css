@@ -1,0 +1,331 @@
+/* These views reuse the real playback controls. Only the two scroll pages move;
+   the scrubber, transport and panel controls stay in the thumb zone. */
+.deck-only { display: none; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .player-overlay { padding-top: 0; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .player-sheet {
+  --gutter: clamp(16px, 6vw, 34px);
+  --action: clamp(54px, 9.25dvh, 80px);
+  padding: calc(var(--safe-top) + 6px) var(--gutter) calc(var(--safe-bottom) + 12px);
+  border-radius: 0;
+  color: var(--ink);
+  isolation: isolate;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #player-grab-area {
+  padding: 0;
+  margin-inline: -10px;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #player-grab-area .sheet-grabber { display: none; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .player-topline {
+  grid-template-columns: 48px minmax(0, 1fr) 48px;
+  grid-template-rows: auto auto;
+  min-height: clamp(50px, 7.6dvh, 70px);
+  text-align: center;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #player-collapse { display: grid; grid-area: 1/1/3/2; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #player-track-more { grid-area: 1/3/3/4; color: var(--ink); }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #player-track-more svg { width: 25px; height: 25px; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) :is(.player-context,#deck-track) {
+  grid-area: 1/2/2/3;
+  align-self: end;
+  color: var(--ink);
+  font-size: .89rem;
+  line-height: 1.4;
+  letter-spacing: .025em;
+  font-weight: 700;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #player-source-top {
+  grid-area: 2/2/3/3;
+  display: block;
+  background: transparent;
+  padding: 1px 0 0;
+  border: 0;
+  align-self: start;
+  justify-self: center;
+  font-size: .68rem;
+  line-height: 1.4;
+  font-weight: 500;
+  color: var(--secondary);
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #player-source,
+.deck-expanded .player-context { display: none; }
+.deck-expanded #deck-track {
+  display: block;
+  padding: 0 3px;
+  border: 0;
+  background: transparent;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .player-scroll {
+  position: relative;
+  flex: 1 1 0;
+  padding: 0;
+  scroll-padding: 0;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .player-main {
+  height: 100%;
+  max-width: none;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) :is(.player-overview,.player-pager) {
+  height: 100%;
+  min-height: 0;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .player-overview {
+  display: flex;
+  flex-direction: column;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .player-artwork-wrap {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  margin: 0;
+  display: block;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #player-show-lyrics {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  border: 0;
+  touch-action: none;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .player-heading {
+  margin: clamp(10px, 2.5dvh, 24px) 0 clamp(7px, 1.9dvh, 18px);
+  gap: 9px;
+  min-height: 0;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .track-heading-copy {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: baseline;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .track-heading-copy h2 {
+  width: 100%;
+  font-size: clamp(1.5rem, min(9vw, 4.8dvh), 2.5rem);
+  line-height: 1.23;
+  font-weight: 800;
+  letter-spacing: -.045em;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .track-heading-copy p {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  margin: 2px 0 0;
+  font-size: .94rem;
+  line-height: 1.68;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .track-heading-copy:has(#player-album-line:not([hidden])) p {
+  max-width: 50%;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #player-album-line::before {
+  content: "·"; flex: none; margin: 0 6px;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) :is(#player-artist,#player-album) {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #player-like {
+  display: grid;
+  margin-right: -6px;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #player-like svg { width: 31px; height: 31px; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #player-like.is-liked { color: var(--favorite, #f4463e); }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .player-controls {
+  position: relative;
+  flex: 0 0 auto;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #seek-slider { height: 44px; touch-action: none; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .progress-block { padding: 0; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .time-row {
+  font: 600 .79rem/1.5 ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .transport-row {
+  margin: clamp(7px, 1.9dvh, 20px) 0 clamp(6px, 1.7dvh, 18px);
+  padding: clamp(5px, 1.1dvh, 12px) 0;
+  justify-content: space-evenly;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .transport-button { width: 54px; height: 54px; flex-basis: 54px; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .transport-button svg { width: 34px; height: 34px; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .play-button {
+  width: var(--action);
+  height: var(--action);
+  box-shadow: none;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .play-button svg { width: 39px; height: 39px; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .player-view-switch {
+  flex: 0 0 48px;
+  position: relative;
+  top: auto;
+  width: 100%;
+  margin: 0;
+  justify-content: space-between;
+  gap: 0;
+  background: transparent;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .view-switch-tabs {
+  flex: 1;
+  justify-content: space-evenly;
+  gap: 0;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .view-switch,
+:root:is([data-ui="immersive"], [data-ui="swiss"]) :is(#mode-button,#cover-tab) {
+  width: 44px; height: 44px; flex: 0 0 44px; min-width: 44px;
+  color: var(--ink); border: 0; padding: 0; background: none; font-size: 0;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .view-icon,
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #cover-tab { display: grid; place-items: center; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #cover-tab[aria-selected="true"] { color: var(--accent); }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) :is(.view-icon,#mode-button,#cover-tab) svg { width: 24px; height: 24px; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) :is(.view-switch.is-selected,#mode-button.is-selected) { color: var(--accent); }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .view-switch.is-selected::after {
+  width: 5px; height: 5px; left: 50%; margin-left: -2.5px;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) #lyrics-translation-toggle {
+  position: static; transform: none; flex: 0 0 44px;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .player-sheet:not(.deck-expanded) #lyrics-translation-toggle { display: none; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .deck-expanded #lyrics-translation-toggle { position: relative; top: auto; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .lyrics-lines {
+  padding: 16px 2px;
+  --lyric-fade: linear-gradient(transparent, #000 26px, #000 calc(100% - 26px), transparent);
+  -webkit-mask-image: var(--lyric-fade);
+  mask-image: var(--lyric-fade);
+}
+/* Leave enough room for the final line to scroll to the center. */
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .lyrics-lines:has(.lyric-line)::after {
+  content: "";
+  flex: 0 0 calc(50% - 28px);
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) :is(.queue-list,.queue-sheet-content) { scrollbar-width: none; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) :is(.queue-list,.queue-sheet-content)::-webkit-scrollbar { display: none; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .lyric-line {
+  color: var(--secondary); opacity: 1; text-align: left; font-weight: 560;
+  padding: 10px 0; font-size: 1.08rem; line-height: 1.42;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .lyric-line.is-active {
+  color: var(--ink); font-weight: 750; font-size: 1.36rem; transform: none;
+}
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .lyric-line .translation { font-size: .85rem; line-height: 1.4; }
+:root:is([data-ui="immersive"], [data-ui="swiss"]) .player-sheet :focus-visible { outline-offset: -3px; outline: 2px solid var(--accent); }
+
+/* 映像. The actual current artwork is the only background image. */
+:root[data-ui="immersive"] .player-sheet {
+  --canvas: #19171c; --surface: #29262c; --ink: #fffaf7; --secondary: #d6d1d5;
+  --tertiary: #aaa6ad; --line: #ffffff35; --accent: #ffae89;
+  --gutter: clamp(20px,7vw,38px);
+  background: var(--canvas);
+}
+:root[data-ui="immersive"] #player-artwork {
+  position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  height: 100%; width: 100%; border-radius: 0; aspect-ratio: auto;
+  box-shadow: none; background: linear-gradient(157deg, #58505e, #28252d 55%, #18161c 90%);
+}
+:root[data-ui="immersive"] #player-artwork img { height: 73%; object-position: 55% 40%; }
+:root[data-ui="immersive"] #player-artwork .art-mark {
+  align-items: start; padding-top: 28dvh; opacity: .52;
+}
+:root[data-ui="immersive"] #player-artwork::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(180deg, #0e0c13a8, #130e1609 19%, #130e1622 31%, #151218c9 47%, #19171c 72%);
+}
+:root[data-ui="immersive"] .deck-expanded #player-artwork::after { background-color: #100c16bd; }
+:root[data-ui="immersive"] #player-caption {
+  display: block; width: 100%; flex: none; text-align: left;
+  margin: clamp(6px,2.4dvh,22px) 0 clamp(9px,2.5dvh,26px);
+  padding: 0; background: none; border: 0; color: var(--ink);
+}
+:root[data-ui="immersive"] #player-caption::before {
+  content: ""; display: block; width: 34px; height: 2px; background: currentColor;
+  margin-bottom: clamp(9px,1.7dvh,16px);
+}
+:root[data-ui="immersive"] #player-caption span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:root[data-ui="immersive"] #player-caption span:first-child { font-size: clamp(1.02rem, 5vw, 1.4rem); font-weight: 650; line-height: 1.48; }
+:root[data-ui="immersive"] #player-caption span:last-child { font: italic .95rem/1.5 Georgia, serif; min-height: 1.5em; color: var(--secondary); }
+:root[data-ui="immersive"] .player-heading { text-shadow: 0 1px 12px #0006; }
+:root[data-ui="immersive"] .play-button { background: var(--ink); color: var(--canvas); }
+:root[data-ui="immersive"] #seek-slider::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, var(--ink) var(--progress,0%), #ffffff45 var(--progress,0%));
+}
+:root[data-ui="immersive"] #seek-slider::-webkit-slider-thumb {
+  width: 15px; height: 15px; margin-top: -5.5px; background: var(--ink); box-shadow: none;
+}
+:root[data-ui="immersive"] .time-row { margin-top: -6px; }
+
+/* 声刊. The headline and edition number are live album and queue data. */
+:root[data-ui="swiss"] .player-topline { margin-bottom: 4px; }
+:root[data-ui="swiss"] #edition-title {
+  display: block; flex: 0 0 auto;
+  border-top: 2px solid var(--ink);
+  padding: clamp(6px,1.2dvh,12px) 0 clamp(9px,1.5dvh,16px);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font: 900 clamp(1.9rem,min(16vw,8.25dvh),4.6rem)/1.04 Arial, sans-serif;
+  letter-spacing: -.065em;
+}
+:root[data-ui="swiss"] #edition-title::after { content: "."; }
+:root[data-ui="swiss"] #edition-title.is-cjk { font-size: clamp(1.55rem, min(10vw, 6.2dvh), 3.1rem); line-height: 1.28; }
+:root[data-ui="swiss"] #edition-title.is-long { font-size: clamp(1.4rem, min(8vw, 5.2dvh), 2.6rem); }
+:root[data-ui="swiss"] #player-artwork {
+  width: 100%; height: 100%; aspect-ratio: auto;
+  border-radius: 0; box-shadow: none; background: var(--surface-2); color: var(--secondary);
+}
+:root[data-ui="swiss"] #edition-number {
+  display: grid; place-items: center; position: absolute;
+  right: 4%; top: 4%; width: clamp(47px, 9dvh, 76px); aspect-ratio: 1;
+  background: #e63d1b; color: #fff; border-radius: 50%;
+  font: 850 clamp(1.27rem,3.65dvh,1.85rem)/1 Arial,sans-serif;
+  letter-spacing: -.045em; transform: rotate(-13deg);
+}
+:root[data-ui="swiss"] #edition-number.is-long { font-size: 1.1rem; }
+:root[data-ui="swiss"] #edition-code {
+  display: block; flex: 0 0 61px;
+  font: 700 .65rem/1.3 ui-monospace,monospace; text-align: right; letter-spacing: .05em;
+}
+:root[data-ui="swiss"] #edition-code::before {
+  content: ""; display: block; height: 20px; margin-bottom: 5px;
+  background: repeating-linear-gradient(90deg,currentColor 0 1px,transparent 1px 2px,currentColor 2px 4px,transparent 4px 6px,currentColor 6px 7px,transparent 7px 10px,currentColor 10px 13px,transparent 13px 14px);
+}
+:root[data-ui="swiss"] .track-heading-copy h2 { font-size: clamp(1.5rem, min(8.3vw,4.2dvh), 2.25rem); }
+:root[data-ui="swiss"] .track-heading-copy p { font-size: .86rem; color: var(--secondary); }
+:root[data-ui="swiss"] .seek-track { position: relative; }
+:root[data-ui="swiss"] .seek-wave {
+  display: block; position: absolute; inset: 4px 0; pointer-events: none;
+  background: linear-gradient(to right,var(--accent) var(--progress,0%),color-mix(in srgb,var(--secondary) 45%,var(--canvas)) var(--progress,0%));
+  -webkit-mask: var(--bars) center / 100% 100% no-repeat; mask: var(--bars) center / 100% 100% no-repeat;
+}
+:root[data-ui="swiss"] #seek-slider { position: relative; }
+:root[data-ui="swiss"] #seek-slider::-webkit-slider-runnable-track { height: 40px; background: transparent; }
+:root[data-ui="swiss"] #seek-slider::-webkit-slider-thumb {
+  width: 3px; height: 38px; margin-top: 1px; background: var(--ink); border-radius: 1px; box-shadow: 0 0 0 1px var(--canvas);
+}
+:root[data-ui="swiss"] .transport-row { border-block: 1.5px solid currentColor; justify-content: space-between; padding-inline: 3%; }
+:root[data-ui="swiss"] .play-button {
+  width: 51%; height: clamp(52px, 8dvh, 70px); border-radius: 2px;
+  background: #f13f1c; color: #fff;
+}
+:root[data-ui="swiss"] .lyric-line.is-active { color: var(--accent); }
+:root[data-ui="swiss"] .view-switch.is-selected::after { border-radius: 0; width: 16px; height: 2px; margin-left: -8px; }
+
+@media (max-width: 359px), (max-height: 620px) {
+  :root[data-ui="swiss"] #edition-code { display: none; }
+  :root:is([data-ui="immersive"],[data-ui="swiss"]) .player-sheet {
+    --gutter: 16px; padding-bottom: calc(var(--safe-bottom) + 5px);
+  }
+  :root:is([data-ui="immersive"],[data-ui="swiss"]) .player-heading { margin: 7px 0; }
+  :root:is([data-ui="immersive"],[data-ui="swiss"]) .transport-row { margin: 5px 0; padding-block: 5px; }
+  :root[data-ui="immersive"] #player-caption { margin: 5px 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:is([data-ui="immersive"],[data-ui="swiss"]) #player-artwork img { animation: deck-cover-in .32s ease-out; }
+  :root:is([data-ui="immersive"],[data-ui="swiss"]) .player-sheet button { transition: transform .18s ease, color .16s; }
+  :root:is([data-ui="immersive"],[data-ui="swiss"]) .player-sheet button:enabled:active:not(#player-show-lyrics) { transform: scale(.94); }
+  :root[data-ui="immersive"] #player-artwork::after { transition: background-color .26s ease; }
+}
+@keyframes deck-cover-in { from { opacity: .4; transform: scale(1.02); } }
