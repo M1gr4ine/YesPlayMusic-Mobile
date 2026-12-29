@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-32 -32 64 64" width="128" height="128">
+  <title>YesPlayMusic Mobile</title>
+  <rect x="-32" y="-32" width="64" height="64" rx="14" fill="#FA3157"/>
+  <path transform="scale(.88)" stroke="#fff" stroke-width="7" stroke-linecap="round"
+        d="M-24 -7.5v15 M-12 -16.5v33 M0 -25.5v51 M12 -16.5v33 M24 -7.5v15"/>
+</svg>

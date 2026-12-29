@@ -1,114 +1,121 @@
-# YesPlayMusic Mobile
+<div align="center">
+  <img src="docs/app-icon.svg" width="96" height="96" alt="YesPlayMusic Mobile 应用图标" />
+  <h1>YesPlayMusic Mobile</h1>
+  <p>在 Android 上听网易云音乐和 QQ 音乐，配同步双语歌词与四种可切换界面。</p>
+  <p>
+    <img src="https://img.shields.io/badge/Android-8.0%2B-4B5563?style=flat&labelColor=1F2328" alt="支持 Android 8.0 及以上" />
+    <a href="https://github.com/M1gr4ine/YesPlayMusic-Mobile/releases/latest"><img src="https://img.shields.io/badge/Release-APK-FA3157?style=flat&labelColor=1F2328" alt="下载正式版 APK" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-4B5563?style=flat&labelColor=1F2328" alt="MIT 许可" /></a>
+  </p>
+  <p>
+    <a href="https://github.com/M1gr4ine/YesPlayMusic-Mobile/releases/latest"><strong>下载 APK</strong></a>
+    ·
+    <a href="#gestures">风格与手势</a>
+    ·
+    <a href="docs/BUILDING.md">构建指南</a>
+  </p>
+</div>
 
-YesPlayMusic 的 Android 移动版，采用接近 Apple Music 的界面，并保留 YesPlayMusic 的音乐服务思路。项目基于 [qier222/YesPlayMusic](https://github.com/qier222/YesPlayMusic) 的开源项目与交互设计独立适配，**不是上游官方 Android 应用**，也不隶属于网易、腾讯、vivo、iQOO 或 Apple。
+<br />
 
-当前源码版本：**0.2.16**（versionCode 18）。本目录可以独立构建 APK，包含 Android 源码、实机截图和试用版安装包。
+<p align="center">
+  <img src="docs/screenshots/m3-player-cover.png" width="30%" alt="Material 3 播放器封面页" />
+  <img src="docs/screenshots/m3-player-lyrics.png" width="30%" alt="Material 3 同步歌词页" />
+  <img src="docs/screenshots/m3-listen.png" width="30%" alt="Material 3 听听主页" />
+</p>
 
-[下载最新版 APK](https://github.com/M1gr4ine/YesPlayMusic-Mobile/releases/latest) · [v0.2.16 发布说明](https://github.com/M1gr4ine/YesPlayMusic-Mobile/releases/tag/v0.2.16)
+<p align="center"><sub>界面示例（Material 3 风格）</sub></p>
 
-## 实机截图
+<details>
+<summary>查看其余页面与原版风格</summary>
 
-下方是历史版本在 iQOO 手机上的实机截图，展示原版与 Material 3。状态栏、账号名称和当前播放内容保留了实机原样；歌曲、专辑封面与歌词的权利仍归各自权利人。
+<br />
 
-### Material 3 风格（0.2.14）
+<p align="center"><strong>Material 3</strong></p>
+<p align="center">
+  <img src="docs/screenshots/m3-my.png" width="35%" alt="Material 3 我的页面" />
+  <img src="docs/screenshots/m3-settings.png" width="35%" alt="Material 3 账号与设置页" />
+</p>
 
-| 听听 | 我的 | 界面风格设置 |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/m3-listen.png" width="250" alt="Material 3 听听页面" /> | <img src="docs/screenshots/m3-my.png" width="250" alt="Material 3 我的页面和歌单" /> | <img src="docs/screenshots/m3-settings.png" width="250" alt="Material 3 界面风格与外观设置" /> |
+<p align="center"><strong>原版</strong></p>
+<p align="center">
+  <img src="docs/screenshots/player-cover.png" width="30%" alt="原版播放器封面页" />
+  <img src="docs/screenshots/player-lyrics.png" width="30%" alt="原版同步歌词页" />
+  <img src="docs/screenshots/player-queue.png" width="30%" alt="原版播放队列页" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/listen.png" width="35%" alt="原版听听主页" />
+  <img src="docs/screenshots/my.png" width="35%" alt="原版我的页面" />
+</p>
 
-| 播放器封面 | 全屏双语歌词 |
-| :---: | :---: |
-| <img src="docs/screenshots/m3-player-cover.png" width="300" alt="Material 3 播放器封面页" /> | <img src="docs/screenshots/m3-player-lyrics.png" width="300" alt="Material 3 全屏双语滚动歌词" /> |
+</details>
 
-### 经典风格（0.2.9）
+<a name="gestures"></a>
 
-| 听听 | 我的 |
-| :---: | :---: |
-| <img src="docs/screenshots/listen.png" width="300" alt="听听页面" /> | <img src="docs/screenshots/my.png" width="300" alt="我的页面和歌单" /> |
+## 风格与手势
 
-| 播放器封面 | 全屏歌词 | 播放列表 |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/player-cover.png" width="250" alt="播放器封面页" /> | <img src="docs/screenshots/player-lyrics.png" width="250" alt="全屏滚动歌词" /> | <img src="docs/screenshots/player-queue.png" width="250" alt="播放器列表" /> |
+点右上角头像进入「账号与设置」。在「界面风格」里选布局，在「外观」里单独选浅色、深色或跟随系统。
 
-## 功能
+### 四种界面风格
 
-- 源码版的「自动」模式并行查找同一版本的可播音源。第一路可播后最多再等 1.5 秒，优先选 FLAC，同一有损编码选码率较高的一路。音质相同或无法比较时优先原曲库。全屏播放器显示实际来源和已知音质。手选音源只使用指定平台。
-- QQ 音乐按 FLAC 无损、320 kbps MP3、128 kbps MP3、AAC 的顺序尝试已获授权的音源。具体档位取决于歌曲和账号权限。无损不可用时会继续尝试可用的较低档位。
-- 在听听、我的或搜索页点右上角头像，进入「账号与设置 → 界面风格」，可选原版、Material 3、映像或声刊。风格与浅色、深色、跟随系统的外观偏好分别保存。
-- 映像使用推荐内容和当前曲目的封面，播放时可预览同步歌词。声刊以专辑名、队列序号和波形进度条呈现当前曲目。两种风格都能左右滑动封面切歌，在底部切换封面、歌词和播放列表，或点扬声器调整播放器音量。
-- 网易云音乐和 QQ 音乐双账号搜索、歌单与播放；支持自动跨源回退与手动音源偏好设置。跨源选歌沿用 UNM / Yokaze 规则并额外核对主标题、版本标记（含紧贴汉字的英文标记如 `陈君豪Remix`）与专辑一致性，兼顾改名/译名歌手、重制版母带时长漂移、QQ 管道分隔副标题（如 `(Pt. 2|Explicit)`）与出处/合作标注（如 `(from ...)`），同时拦截 30 秒试听与异版录音；QQ 曲目收藏到网易云时要求署名重合。
-- 登录用户信息、收藏、自建歌单编辑（名称、简介、重排、移除）、播放历史、跨源同步歌词（含翻译时间轴兼容替换与系统媒体歌词）及横屏歌词待机。
-- Android 后台播放服务、通知栏媒体控制、锁屏媒体信息及 MediaSession/MediaBrowser 接口，可供 OriginOS 原子随身听等系统入口读取播放状态。
-- 设置中的“允许与其他应用同时播放”默认开启。游戏等应用发声时可继续听歌，来电或通话时音乐仍会暂停。
-- 经典风格的全屏播放器支持拖动波形进度条跳转。全屏播放器支持封面、同步滚动歌词和播放列表。上划展开全屏歌词；在全屏歌词顶部标签附近下拉回到封面，正文区域上下滑动浏览歌词；左滑打开播放列表，右滑回歌词。头像打开设置时有弹出动画；设置页支持下滑关闭。
+| 风格 | 页面与播放器特点 |
+| --- | --- |
+| **原版** | 默认风格。拖动波形进度条可跳转。展开歌词或播放列表时，封面和播放控件随页面向上收起。 |
+| **Material&nbsp;3** | 沿用原版的播放布局，搭配 Material Design 3 配色、圆角卡片和胶囊形按钮。 |
+| **映像** | 在「听听」顶部横滑或点圆点切换推荐卡片。播放页用专辑封面铺满背景，直接显示当前一句歌词和可用的译文。 |
+| **声刊** | 「听听」把带编号的「今日曲目」排在「精选歌单」前。播放页用大标题展示专辑名，封面圆标显示队列序号，波形进度条可拖动。 |
 
-系统卡片和通知的具体样式由 Android 与手机厂商控制，会随设备和 OriginOS 版本变化。
+### 手势与常用操作
 
-## 安装包
+- **主页面**　左右滑动切换「听听」「我的」「搜索」，顶部栏保持固定。在歌单栏或搜索筛选条上横滑，只滚动栏内内容。
+- **迷你播放器**　在歌曲信息上左滑切到下一首，右滑切到上一首。轻点进入全屏，右侧可收藏、播放或暂停、打开播放列表。
+- **全屏播放**　拖动进度条跳转播放位置。歌手或专辑名可点击时，点开即可查看详情。在封面或标签栏上滑，展开歌词或播放列表。
+- **歌词与播放列表**　左滑看播放列表，右滑回歌词。上下翻看歌词会暂停自动跟随，停手几秒后恢复。从歌词区顶部下拉可回到封面。
 
-源码版启动后会在后台检查 GitHub Releases，发现更高的正式版时弹窗显示版本号、安装包大小和更新摘要。选择「稍后再说」可继续使用，本次启动不再提醒。选择「立即更新」后，应用会下载 APK，校验文件大小、SHA-256、包名、版本和签名，再由 Android 提示确认安装。首次更新可能需要在系统设置中允许 YesPlayMusic 安装应用。调试包和使用其他签名自行构建的 APK 无法直接覆盖为官方发布包。
+### 映像与声刊的快捷操作
 
-点右上角头像，进入「账号与设置 → 软件更新」可查看当前版本。跳过启动提醒后，也可以在这里点「检查更新」重新打开新版弹窗。
+这两种风格在打开歌词或播放列表后，底部仍能控制播放。左侧可切换播放模式，右侧的扬声器可以调节音量或静音。
 
-试用 APK 放在 [`releases/`](releases/) 目录，并附有 SHA-256 校验文件。安装前可按下面的命令核对：
+- **切歌与看词**　在全屏封面上左滑切到下一首、右滑切到上一首，点封面打开完整歌词。「映像」的歌词预览区也支持这些操作。
+- **返回封面**　点左上角箭头、顶部歌名或底部封面图标，也可以再点一次已选中的「歌词」或「播放列表」。回到封面后再点左上角箭头，收起播放器。
+
+## 双平台、音质与歌单
+
+- **双平台账号** 在「账号与设置」里可分别登录网易云音乐与 QQ 音乐。网易云推荐扫码登录，QQ 音乐推荐账号密码登录。可播曲目与音质受账号授权和平台限制。
+- **自动选源与手动切换** 默认的「自动」模式会同时查找两个平台的同版本音源，首个可用结果返回后最多再等 1.5 秒比较音质。优先选择已授权的无损 FLAC。有损编码相同时优先高码率，音质相同或不可直接比较时优先原曲库。也可手动切到「网易云音乐」或「QQ 音源」只走单一平台，切到「QQ 音源」后搜索默认查 QQ 曲库。播放页会标明实际音源和已知音质。
+- **收藏去向** 收藏统一写入网易云音乐账号。网易云歌曲借 QQ 音源播放时仍按原网易云歌曲收藏。QQ 曲目会先核实对应的网易云版本再收藏，无法确认对应版本时会提示无法收藏。
+- **自建歌单编辑** 仅支持当前网易云账号自己创建的普通歌单，不含订阅歌单和「我喜欢的音乐」。在歌单页可修改名称与简介、移除歌曲，曲目完整载入后还能调整顺序。
+
+## 歌词、横屏与后台播放
+
+- **同步双语歌词** 播放页随进度滚动歌词，有译文时，点「译」即可显示或隐藏中文翻译。设置默认开启「在系统播放卡片显示歌词」，支持的系统播放卡片会用标题显示当前一句，歌名与歌手移到副标题。
+- **横屏歌词** 手机横放进入宽屏布局后，可以一边看同步双语歌词，一边查看时间、电量和专辑封面，也能直接切歌。点锁形图标即可锁定横屏，避免转动手机或误按返回键时退出。再点一次解锁。
+- **后台播放** 支持后台播放和系统媒体控制。设置默认开启「允许与其他应用同时播放」，游戏或其他应用发声时不打断音乐，来电通话仍会自动暂停。
+- **在线播放与缓存** 歌曲仅在线播放，不会保存到本机。在「账号与设置」的「存储」里可随时清除封面图片与网络缓存。
+
+## 安装与更新
+
+支持 Android 8.0 及以上系统。可从 [GitHub Releases](https://github.com/M1gr4ine/YesPlayMusic-Mobile/releases/latest) 下载安装 APK，或按下方步骤从当前源码自行构建。应用启动时会自动检查更新，也可在「账号与设置」的「软件更新」里手动点「检查更新」。
+
+## 构建与测试
+
+构建不依赖 Gradle，需要 Python 3、JDK 和 Android SDK（Platform 与 Build Tools），运行页面测试另需 Node.js 18 及以上。
 
 ```sh
-cd releases && sha256sum -c SHA256SUMS.txt
-```
-
-Windows PowerShell：
-
-```powershell
-Get-FileHash .\releases\YesPlayMusic-Mobile-v0.2.16.apk -Algorithm SHA256
-```
-
-本次播放器更新、同时播放设置和安装包一致性的验证结果见[验证记录](docs/VERIFICATION-v0.2.16.md)。安装包和 SHA-256 校验文件同时提供在 [GitHub Releases](https://github.com/M1gr4ine/YesPlayMusic-Mobile/releases)；`releases/` 目录保留同一份 APK，方便下载源码后直接试用。
-
-## 登录与已知限制
-
-- QQ 音乐账号密码登录可用；官方扫码确认在当前真机上仍可能返回“登录未完成”，因此请优先使用账号密码登录。
-- 网易云扫码登录可用。短信验证码登录曾返回 `-462`，当前不保证可用。
-- QQ 与网易云服务的接口、版权和播放权限由平台控制，可能变化；部分歌曲可能无法获取可播放链接。
-- 项目不读取其他应用的私有 Cookie，也不包含用户账号凭据、签名密钥或设备调试日志。
-
-## 从源码构建
-
-需要 Python 3、JDK 和 Android SDK（Platform 与 Build Tools）。无需安装 Gradle；构建脚本不会下载工具或包含签名私钥。SDK 环境变量和详细参数见[构建说明](docs/BUILDING.md)。
-
-构建本机调试 APK：
-
-```sh
+# 构建调试版 APK，输出到 dist/YesPlayMusic-Mobile-debug.apk
 python3 build-apk.py --debug
+
+# 只跑页面逻辑测试（Node.js 18+）
+python3 run-tests.py --js-only
+
+# 跑页面与原生 JVM 全量测试（需提供真实的 org.json jar）
+python3 run-tests.py --json-jar /path/to/json.jar
 ```
 
-Windows 可以运行：
+正式版签名、自定义 SDK 路径与环境变量配置见 [构建指南](docs/BUILDING.md)。
 
-```powershell
-py -3 .\build-apk.py --debug
-```
+## 说明与许可
 
-Release APK 需要你自己的签名密钥。请将密钥保存在仓库目录之外，并按[构建说明](docs/BUILDING.md)设置签名环境变量，不要把密钥或密码提交到代码仓。
+本项目为非官方独立 Android 实现，参考了 [YesPlayMusic](https://github.com/qier222/YesPlayMusic)，与原项目、网易云音乐及 QQ 音乐均无隶属关系。
 
-## 目录结构
-
-```text
-assets/                 移动端页面、样式、交互与播放器动画
-src/                    Android 原生播放、媒体会话、登录和音乐 API
-res/                    Android 图标、通知图标和主题资源
-tests/js/               页面逻辑测试（Node.js 内置测试运行器）
-tests/java/             原生匹配、协议与数据逻辑测试
-docs/BUILDING.md        独立构建指南
-docs/screenshots/       经典与 Material 3 两套手机实机页面截图
-releases/               试用 APK 与 SHA-256 校验文件
-AndroidManifest.xml     Android 权限、组件和版本信息
-build-apk.py            便携 APK 构建脚本
-run-tests.py            一键运行全部测试
-LICENSE                 MIT 许可证
-NOTICE.md               上游来源、协议参考和媒体权利说明
-```
-
-## 项目来源与许可证
-
-本移动客户端参考 [YesPlayMusic](https://github.com/qier222/YesPlayMusic) 的产品思路，并依据 MIT 许可证发布。上游版权和许可证文本保留在 [LICENSE](LICENSE)，第三方接口与媒体内容说明见 [NOTICE.md](NOTICE.md)。歌曲、专辑封面、歌词、平台名称和商标的权利仍归各自权利人所有；随仓库提供的截图仅用于展示应用界面，其中的媒体内容不随源代码一并采用 MIT 许可。
-
-
+本项目代码按 MIT 许可发布，详见 [LICENSE](LICENSE) 与 [NOTICE.md](NOTICE.md)。截图与界面示例中涉及的歌曲信息、封面和歌词归各自权利人所有。
