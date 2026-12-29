@@ -36,6 +36,8 @@ final class MusicApiTest {
         that("409736441".equals(item.getString("id")), "selects the matching track id even when second");
         that("https://m8.music.126.net/fml.mp3".equals(item.getString("url")), "normalizes to https");
         that(!item.getBoolean("trial"), "full stream is not marked trial");
+        that(item.getLong("br") == 320_000L && "mp3".equals(item.getString("type")),
+                "the granted NetEase bitrate and codec reach the source comparison");
     }
 
     private static void testExtractPlayableItemRejectsCrossTalk() throws Exception {

@@ -538,18 +538,32 @@ public final class QQSource {
     }
 
     private static final int MAX_PLAYBACK_CANDIDATES = 3;
-    private static final String[][] QUALITIES = {
-            {"M800", ".mp3", "320k"}, {"M500", ".mp3", "128k"}, {"C400", ".m4a", "AAC"}
-    };
+    private enum Quality {
+        FLAC("F000", ".flac", "FLAC", "flac", 0L),
+        MP3_320("M800", ".mp3", "320k", "mp3", 320_000L),
+        MP3_128("M500", ".mp3", "128k", "mp3", 128_000L),
+        AAC("C400", ".m4a", "AAC", "aac", 0L);
 
-    private static String filename(String[] quality, String mediaMid) {
-        return quality[0] + mediaMid + quality[1];
+        final String prefix, extension, label, codec;
+        final long bitrate;
+
+        Quality(String prefix, String extension, String label, String codec, long bitrate) {
+            this.prefix = prefix;
+            this.extension = extension;
+            this.label = label;
+            this.codec = codec;
+            this.bitrate = bitrate;
+        }
+
+        String filename(String mediaMid) {
+            return prefix + mediaMid + extension;
+        }
     }
 
     private static JSONObject vkeyParams(Candidate song, String uin, String guid) throws Exception {
         JSONArray files = new JSONArray(), mids = new JSONArray(), types = new JSONArray();
-        for (String[] quality : QUALITIES) {
-            files.put(filename(quality, song.mediaMid));
+        for (Quality quality : Quality.values()) {
+            files.put(quality.filename(song.mediaMid));
             mids.put(song.mid);
             types.put(0);
         }
@@ -622,8 +636,8 @@ public final class QQSource {
         Map<String,JSONObject> found = new LinkedHashMap<>();
         ResolveException failure = null;
         boolean sawFile = false;
-        for (String[] quality : QUALITIES) {
-            String expected = filename(quality, song.mediaMid);
+        for (Quality quality : Quality.values()) {
+            String expected = quality.filename(song.mediaMid);
             for (int i = 0; rows != null && i < rows.length(); i++) {
                 JSONObject row = rows.optJSONObject(i);
                 if (!matchesFile(row, expected, song.mid)) continue;
@@ -650,6 +664,8 @@ public final class QQSource {
                         URI resolved = new URI(base).resolve(new URI(((String) raw).trim()));
                         String path = resolved.getRawPath();
                         if (resolved.getRawFragment() != null || path == null || path.length() <= 1) continue;
+                        // filename echoes the request. Only label a grant lossless if its path matches too.
+                        if (quality == Quality.FLAC && !path.endsWith("/" + expected)) continue;
                         url = StreamHosts.normalizeStreamUrl(resolved.toString(), "qq");
                     } catch (URISyntaxException e) { continue; }
                     if (url.isEmpty()) continue;
@@ -657,7 +673,8 @@ public final class QQSource {
                     if (found.containsKey(url)) continue;
                     JSONObject attempt = new JSONObject().put("url", url).put("source", "qq")
                             .put("qqMid", song.mid).put("mediaMid", song.mediaMid)
-                            .put("quality", quality[2]).put("duration", song.duration)
+                            .put("quality", quality.label).put("duration", song.duration)
+                            .put("type", quality.codec).put("br", quality.bitrate)
                             .put("trial", false).put("verified", true).put("matchReason", song.reason)
                             .put("host", StreamHosts.hostOf(url));
                     found.put(url, attempt);

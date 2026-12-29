@@ -17,6 +17,7 @@ public final class AllTests {
         QQMatchTest.run();
         QQSourceTest.run();
         RecentPlaybackStoreTest.run();
+        StreamQualityTest.run();
         TrackTest.run();
         System.out.println("Java tests passed: " + Check.count() + " checks");
     }

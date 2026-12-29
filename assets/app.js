@@ -2826,8 +2826,14 @@
   function updateSourceLabels() {
     if (!state.media.track) return;
     const label = sourceLabel(state.media.source);
-    $('#player-source').textContent = label;
-    $('#player-source-top').textContent = label;
+    const quality = state.media.quality || '';
+    const detail = quality ? label + ' · ' + quality : label;
+    const compact = quality ? label + ' · ' + quality.replace(' kbps MP3', 'k') : label;
+    for (const pill of [$('#player-source'), $('#player-source-top')]) {
+      pill.textContent = compact;
+      pill.setAttribute('aria-label', detail);
+      pill.title = detail;
+    }
     $('#mini-source').textContent = label;
     $('#mini-source').hidden = false;
   }
@@ -4524,7 +4530,7 @@
       volume: Number.isFinite(value.volume) ? Math.max(0, Math.min(1, value.volume)) : 1,
       playWhenReady: value.playWhenReady === undefined ? undefined : !!value.playWhenReady,
       position: Math.max(0,Number(value.position)||0), duration: Math.max(0,Number(value.duration)||0),
-      source: String(value.source||''), shuffle: !!value.shuffle, repeat: String(value.repeat||'off'),
+      source: String(value.source||''), quality: String(value.quality||''), shuffle: !!value.shuffle, repeat: String(value.repeat||'off'),
       lyricsTargets: Array.isArray(value.lyricsTargets) ? value.lyricsTargets.map(normalizeLyricTarget).filter(Boolean) : [],
       error: typeof value.error === 'string' && value.error.trim()
         ? value.error.trim()

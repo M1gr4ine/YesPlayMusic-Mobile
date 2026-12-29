@@ -402,7 +402,7 @@ final class QQSourceTest {
         JSONObject request = nativeApi.requests.get(0);
         that(nativeApi.detailCalls.equals(Arrays.asList("A")) && nativeApi.queries.isEmpty()
                 && "A".equals(request.getJSONArray("songmid").getString(0))
-                && "M800A.mp3".equals(request.getJSONArray("filename").getString(0))
+                && "F000A.flac".equals(request.getJSONArray("filename").getString(0))
                 && "A".equals(nativeResult.get(0).getString("qqMid")),
                 "native catalog ID wins a conflicting cached MID even when detail is unavailable");
     }
@@ -417,14 +417,34 @@ final class QQSourceTest {
         JSONObject request = api.requests.get(0);
         that(request.opt("guid") instanceof String && request.getString("guid").matches("[1-9][0-9]{9}"),
                 "GUID is a ten-digit JSON string");
-        that(request.getJSONArray("filename").toString().equals("[\"M800fileA.mp3\",\"M500fileA.mp3\",\"C400fileA.m4a\"]")
-                && request.getJSONArray("songmid").toString().equals("[\"songA\",\"songA\",\"songA\"]"),
+        that(request.getJSONArray("filename").toString().equals("[\"F000fileA.flac\",\"M800fileA.mp3\",\"M500fileA.mp3\",\"C400fileA.m4a\"]")
+                && request.getJSONArray("songmid").toString().equals("[\"songA\",\"songA\",\"songA\",\"songA\"]")
+                && request.getJSONArray("songtype").length() == 4,
                 "vkey batches all qualities with file MID in filenames and song MID in songmid");
-        that(attempts.size() == 6 && "320k".equals(attempts.get(0).getString("quality"))
-                && attempts.get(0).getString("url").startsWith("https://b.qqmusic.qq.com/")
-                && "128k".equals(attempts.get(2).getString("quality"))
-                && "AAC".equals(attempts.get(4).getString("quality")),
+        that(attempts.size() == 8 && "FLAC".equals(attempts.get(0).getString("quality"))
+                && attempts.get(0).getString("url").startsWith("https://b.qqmusic.qq.com/F000fileA.flac?")
+                && "320k".equals(attempts.get(2).getString("quality"))
+                && "128k".equals(attempts.get(4).getString("quality"))
+                && "AAC".equals(attempts.get(6).getString("quality")),
                 "response order cannot change quality preference; HTTPS endpoints come first and duplicates collapse");
+        that("flac".equals(attempts.get(0).getString("type")) && attempts.get(0).getLong("br") == 0L
+                && "mp3".equals(attempts.get(2).getString("type")) && attempts.get(2).getLong("br") == 320_000L
+                && "mp3".equals(attempts.get(4).getString("type")) && attempts.get(4).getLong("br") == 128_000L
+                && "aac".equals(attempts.get(6).getString("type")) && attempts.get(6).getLong("br") == 0L,
+                "each authorised QQ file passes its own codec and known bitrate to the player");
+        for (JSONObject grant : Arrays.asList(
+                new JSONObject().put("result", 104009).put("purl", "F000A.flac"),
+                new JSONObject().put("result", 0).put("purl", ""),
+                new JSONObject().put("result", 0).put("purl", "M800A.mp3?requested=F000A.flac"),
+                new JSONObject().put("result", 0).put("purl", "F000other.flac"),
+                new JSONObject().put("result", 0).put("purl", "F000A.mflac"))) {
+            Fake limited = new Fake();
+            limited.flacRow = grant.put("filename", "F000A.flac").put("songmid", "A");
+            List<JSONObject> lossy = QQSource.lookupAttempts(Track.fromJson(new JSONObject().put("id", "qq:A")), limited, "123");
+            that(limited.requests.size() == 1 && lossy.size() == 3
+                            && "mp3".equals(lossy.get(0).getString("type")) && lossy.get(0).getLong("br") == 320_000L,
+                    "a denied, empty, mismatched or protected FLAC entry preserves the authorised MP3 in the same batch");
+        }
         Fake mismatched = new Fake(); mismatched.wrongRowMid = true;
         expectError(Track.fromJson(new JSONObject().put("id", "qq:A")), mismatched, "0", "stream_unavailable", "vkey_identity_mismatch");
         Fake absoluteEvil = new Fake(); absoluteEvil.purlOverride = "https://evil.example/steal";
@@ -699,6 +719,7 @@ final class QQSourceTest {
         int retcode, rowCode;
         boolean reverse, wrongRowMid, interruptSearch;
         String purlOverride;
+        JSONObject flacRow;
 
         public JSONArray search(String query) {
             queries.add(query);
@@ -713,6 +734,10 @@ final class QQSourceTest {
             for (int n = 0; n < files.length(); n++) {
                 int i = reverse ? files.length() - 1 - n : n;
                 String file = files.getString(i);
+                if (flacRow != null && file.endsWith(".flac")) {
+                    rows.put(flacRow);
+                    continue;
+                }
                 rows.put(new JSONObject().put("filename", file).put("songmid", wrongRowMid ? "other" : mid)
                         .put("result", rowCode).put("purl", purlOverride != null ? purlOverride
                                 : noPurl.contains(mid) ? "" : file + "?vkey=fixture"));

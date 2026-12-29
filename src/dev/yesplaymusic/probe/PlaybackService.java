@@ -54,6 +54,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 /** Owns streaming playback and the system media session independently of the Activity. */
@@ -87,7 +88,9 @@ public final class PlaybackService extends MediaBrowserService
     private static volatile String publishedQueueJson;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final ExecutorService resolverExecutor = Executors.newFixedThreadPool(2);
+    private static final long AUTO_QUALITY_WAIT_MS = 1_500L;
+    // Cancelled HTTP reads can still occupy both workers from the previous track.
+    private final ExecutorService resolverExecutor = Executors.newFixedThreadPool(4);
     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService lyricsExecutor = Executors.newSingleThreadExecutor();
     private final Random random = new Random();
@@ -130,12 +133,11 @@ public final class PlaybackService extends MediaBrowserService
     private boolean destroyed;
     private boolean stopped;
     private boolean savedWasPlaying;
-    private boolean fallbackAttempted;
     private boolean neteaseMp3FallbackTried;
-    private String primaryResolveError;
     private final ArrayList<Attempt> remainingAttempts = new ArrayList<>();
     private Attempt activeAttempt;
     private Future<?> resolverTask;
+    private SourceSelection sourceSelection;
     private Future<?> artworkTask;
     private String queueJsonCache;
     // Seeded per service instance so a recreated service never reuses a version the UI cached.
@@ -168,6 +170,8 @@ public final class PlaybackService extends MediaBrowserService
                     });
                 } else if ("allowSimultaneousPlayback".equals(key)) {
                     handler.post(this::onSimultaneousPlaybackSettingChanged);
+                } else if ("sourcePreference".equals(key)) {
+                    handler.post(this::onSourcePreferenceChanged);
                 }
             };
 
@@ -434,6 +438,7 @@ public final class PlaybackService extends MediaBrowserService
         writer.println("  source=" + currentSource);
         writer.println("  playing=" + isPlayerPlaying());
         writer.println("  buffering=" + buffering);
+        writer.println("  quality=" + currentStreamQuality());
         writer.println("  positionMs=" + safePosition());
         writer.println("  durationMs=" + safeDuration());
         writer.println("  focusHeld=" + focusHeld);
@@ -559,9 +564,7 @@ public final class PlaybackService extends MediaBrowserService
         playWhenReady = false;
         buffering = false;
         stopped = false;
-        fallbackAttempted = false;
         neteaseMp3FallbackTried = false;
-        primaryResolveError = null;
         remainingAttempts.clear();
         activeAttempt = null;
         lastError = queue.isEmpty() ? "empty_queue" : null;
@@ -645,9 +648,7 @@ public final class PlaybackService extends MediaBrowserService
         buffering = true;
         bufferingPercent = 0;
         stopped = false;
-        fallbackAttempted = false;
         neteaseMp3FallbackTried = false;
-        primaryResolveError = null;
         remainingAttempts.clear();
         activeAttempt = null;
         lastError = null;
@@ -667,79 +668,143 @@ public final class PlaybackService extends MediaBrowserService
     private void resolveStreamAsync(final long requestGeneration) {
         final Track track = currentTrack;
         final String preference = sourcePreference();
-        Log.i(TAG, "resolve-start id=" + (track == null ? "" : track.id)
-                + " provider=" + (track == null ? "" : track.provider)
-                + " pref=" + preference);
-        resolverTask = resolverExecutor.submit(() -> {
-            ResolutionPlan plan = null;
-            String failure = "stream_unavailable";
+        Log.i(TAG, "resolve-start id=" + track.id + " provider=" + track.provider + " pref=" + preference);
+        SourceSelection selection = new SourceSelection(requestGeneration, track.provider, preference);
+        sourceSelection = selection;
+        if ("auto".equals(preference) || preference.equals(selection.primarySource)) {
+            resolveSelectionSource(requestGeneration, track, selection, true);
+        }
+        if ("auto".equals(preference) || preference.equals(selection.secondarySource)) {
+            resolveSelectionSource(requestGeneration, track, selection, false);
+        }
+    }
+
+    private void resolveSelectionSource(long generation, Track track, SourceSelection selection, boolean primary) {
+        String source = primary ? selection.primarySource : selection.secondarySource;
+        Future<?> task = resolveSourceAsync(generation, track, source, result -> {
+            if (selection != sourceSelection) return;
+            if (primary) {
+                selection.primary = result;
+                selection.primaryTask = null;
+            } else {
+                selection.secondary = result;
+                selection.secondaryTask = null;
+            }
+            onSelectionSourceResolved(generation, selection, result);
+        });
+        if (primary) {
+            selection.primary = null;
+            selection.primaryTask = task;
+        } else {
+            selection.secondary = null;
+            selection.secondaryTask = task;
+        }
+    }
+
+    private Future<?> resolveSourceAsync(long generation, Track track, String source,
+                                         Consumer<SourceResolution> onResolved) {
+        return resolverExecutor.submit(() -> {
+            SourceResolution result;
             try {
-                plan = resolvePlan(track, preference);
+                List<Attempt> attempts = "qq".equals(source)
+                        ? resolveQQAttempts(track) : resolveNeteaseAttempts(track);
+                result = new SourceResolution(attempts, null);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 return;
-            } catch (StreamException error) {
-                failure = error.code;
             } catch (Exception error) {
-                failure = classifyErrorCode(error);
-                Log.w(TAG, "stream-resolution-failed type="
-                        + error.getClass().getSimpleName() + " code=" + failure);
+                String failure = classifyErrorCode(error);
+                Log.i(TAG, "source-resolution-failed source=" + source + " code=" + failure
+                        + " type=" + error.getClass().getSimpleName());
+                result = new SourceResolution(Collections.emptyList(), failure);
             }
-            final ResolutionPlan resolved = plan;
-            final String errorCode = failure;
+            SourceResolution resolved = result;
             handler.post(() -> {
-                if (destroyed || requestGeneration != playbackGeneration) return;
-                resolverTask = null;
-                if (resolved == null || resolved.attempts.isEmpty()) {
-                    failPlayback(errorCode, "resolve-failed");
-                } else {
-                    fallbackAttempted = resolved.usedFallback;
-                    primaryResolveError = resolved.primaryError;
-                    remainingAttempts.clear();
-                    remainingAttempts.addAll(resolved.attempts);
-                    openNextAttempt(requestGeneration);
-                }
+                if (!destroyed && generation == playbackGeneration) onResolved.accept(resolved);
             });
         });
     }
 
-    private ResolutionPlan resolvePlan(Track track, String preference) throws Exception {
-        if ("qq".equals(preference)) {
-            return new ResolutionPlan(resolveQQAttempts(track), false, null);
+    private void onSelectionSourceResolved(long generation, SourceSelection selection, SourceResolution result) {
+        if (selection.waitingForFallback) {
+            tryOtherResolvedSource(generation, "stream-error");
+            return;
         }
-        if ("netease".equals(preference)) {
-            return new ResolutionPlan(resolveNeteaseAttempts(track), false, null);
+        if (selection.selectedSource != null) return;
+        if ("auto".equals(selection.requestedPreference) && result.isPlayable()
+                && (selection.primary == null || selection.secondary == null)) {
+            handler.postDelayed(selection.selectAvailable, AUTO_QUALITY_WAIT_MS);
         }
-        boolean preferQqFirst = "qq".equals(track.provider);
-        String primaryError = null;
-        try {
-            List<Attempt> primary = preferQqFirst
-                    ? resolveQQAttempts(track) : resolveNeteaseAttempts(track);
-            if (!primary.isEmpty()) return new ResolutionPlan(primary, false, null);
-            primaryError = "stream_unavailable";
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw interrupted;
-        } catch (Exception error) {
-            primaryError = classifyErrorCode(error);
-            Log.i(TAG, "primary-resolution-fallback primary=" + (preferQqFirst ? "qq" : "netease")
-                    + " code=" + primaryError + " type=" + error.getClass().getSimpleName());
+        startInitialPlayback(generation, selection);
+    }
+
+    private void onSourcePreferenceChanged() {
+        SourceSelection selection = sourceSelection;
+        if (destroyed || selection == null) return;
+        if (selection.waitingForFallback && !"auto".equals(sourcePreference())) {
+            tryOtherResolvedSource(playbackGeneration, "stream-error");
+        } else {
+            startInitialPlayback(playbackGeneration, selection);
         }
-        if (Thread.currentThread().isInterrupted()) throw new InterruptedException("playback cancelled");
-        try {
-            List<Attempt> secondary = preferQqFirst
-                    ? resolveNeteaseAttempts(track) : resolveQQAttempts(track);
-            if (!secondary.isEmpty()) return new ResolutionPlan(secondary, true, primaryError);
-            throw new StreamException(chooseAutoFailureCode(track.provider, primaryError, "stream_unavailable"));
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw interrupted;
-        } catch (Exception fallbackError) {
-            String secondaryError = classifyErrorCode(fallbackError);
-            Log.w(TAG, "secondary-resolution-failed secondary=" + (preferQqFirst ? "netease" : "qq")
-                    + " code=" + secondaryError + " type=" + fallbackError.getClass().getSimpleName());
-            throw new StreamException(chooseAutoFailureCode(track.provider, primaryError, secondaryError));
+    }
+
+    private void startInitialPlayback(long generation, SourceSelection selection) {
+        if (generation != playbackGeneration || selection.selectedSource != null) return;
+        SourceResolution primary = selection.primary;
+        SourceResolution secondary = selection.secondary;
+        String preference = sourcePreference();
+        SourceChoice choice = chooseInitialSource(selection.requestedPreference, preference,
+                selection.primarySource, primary, secondary, selection.qualityWindowElapsed);
+        if (choice == SourceChoice.WAIT) return;
+        if (choice == SourceChoice.RESTART) {
+            cancelSourceSelection();
+            resolveStreamAsync(generation);
+            return;
         }
+        if (choice == SourceChoice.FAIL) {
+            String error = "auto".equals(preference)
+                    ? chooseAutoFailureCode(selection.primarySource, primary.error, secondary.error)
+                    : (preference.equals(selection.primarySource) ? primary : secondary).error;
+            cancelSourceSelection();
+            failPlayback(error, "resolve-failed");
+            return;
+        }
+        handler.removeCallbacks(selection.selectAvailable);
+        boolean usePrimary = choice == SourceChoice.PRIMARY;
+        selection.selectedSource = usePrimary ? selection.primarySource : selection.secondarySource;
+        if (!"auto".equals(selection.requestedPreference)) sourceSelection = null;
+        remainingAttempts.addAll((usePrimary ? primary : secondary).attempts);
+        openNextAttempt(generation);
+    }
+
+    enum SourceChoice { WAIT, RESTART, FAIL, PRIMARY, SECONDARY }
+
+    static SourceChoice chooseInitialSource(String requestedPreference, String preference, String primarySource,
+                                            SourceResolution primary, SourceResolution secondary,
+                                            boolean qualityWindowElapsed) {
+        if (!"auto".equals(requestedPreference) && !requestedPreference.equals(preference)) {
+            return SourceChoice.RESTART;
+        }
+        if (!"auto".equals(preference)) {
+            boolean selectPrimary = preference.equals(primarySource);
+            SourceResolution requested = selectPrimary ? primary : secondary;
+            if (requested == null) return SourceChoice.WAIT;
+            if (!requested.isPlayable()) return SourceChoice.FAIL;
+            return selectPrimary ? SourceChoice.PRIMARY : SourceChoice.SECONDARY;
+        }
+        if (primary == null || secondary == null) {
+            if (primary != null && primary.isPlayable() && primary.attempts.get(0).quality.isLossless()) {
+                return SourceChoice.PRIMARY;
+            }
+            if (!qualityWindowElapsed) return SourceChoice.WAIT;
+            if (primary != null && primary.isPlayable()) return SourceChoice.PRIMARY;
+            if (secondary != null && secondary.isPlayable()) return SourceChoice.SECONDARY;
+            return SourceChoice.WAIT;
+        }
+        if (!primary.isPlayable()) return secondary.isPlayable() ? SourceChoice.SECONDARY : SourceChoice.FAIL;
+        if (!secondary.isPlayable()) return SourceChoice.PRIMARY;
+        return secondary.attempts.get(0).quality.isBetterThan(primary.attempts.get(0).quality)
+                ? SourceChoice.SECONDARY : SourceChoice.PRIMARY;
     }
 
     private List<Attempt> resolveNeteaseAttempts(Track track) throws Exception {
@@ -767,7 +832,7 @@ public final class PlaybackService extends MediaBrowserService
         Attempt head = attempts.get(0);
         Log.i(TAG, "resolve-ok source=netease attempts=" + attempts.size()
                 + " targetId=" + targetId + " host=" + head.host
-                + " quality=" + head.quality + " match=" + head.matchReason);
+                + " quality=" + head.quality.label() + " match=" + head.matchReason);
         return attempts;
     }
 
@@ -777,12 +842,9 @@ public final class PlaybackService extends MediaBrowserService
         String url = StreamHosts.normalizeStreamUrl(response.optString("url", ""), "netease");
         if (url.isEmpty()) return null;
         long duration = positiveDuration(response.optLong("duration", fallbackDuration), fallbackDuration);
-        String type = response.optString("type", "");
-        long br = response.optLong("br", 0L);
-        String quality = type.isEmpty() ? (br > 0 ? (br / 1000L) + "k" : "netease")
-                : (br > 0 ? type + "/" + (br / 1000L) + "k" : type);
+        StreamQuality quality = new StreamQuality(response.optString("type", ""), response.optLong("br", 0L));
         return new Attempt(url, "netease", duration, "", "", false, neteaseId, quality,
-                type, matchReason, StreamHosts.hostOf(url));
+                matchReason, StreamHosts.hostOf(url));
     }
 
     private List<Attempt> resolveQQAttempts(Track track) throws Exception {
@@ -802,8 +864,7 @@ public final class PlaybackService extends MediaBrowserService
                         response.optString("mediaMid", ""),
                         response.optBoolean("verified", true),
                         "",
-                        response.optString("quality", "qq"),
-                        response.optString("quality", ""),
+                        new StreamQuality(response.optString("type", ""), response.optLong("br", 0L)),
                         response.optString("matchReason", "qq"),
                         StreamHosts.hostOf(url)));
             }
@@ -812,14 +873,14 @@ public final class PlaybackService extends MediaBrowserService
         Attempt head = attempts.get(0);
         Log.i(TAG, "resolve-ok source=qq attempts=" + attempts.size()
                 + " qqMid=" + head.qqMid + " host=" + head.host
-                + " quality=" + head.quality + " match=" + head.matchReason);
+                + " quality=" + head.quality.label() + " match=" + head.matchReason);
         return attempts;
     }
 
     private void openNextAttempt(long generation) {
         if (destroyed || generation != playbackGeneration || currentTrack == null) return;
         if (remainingAttempts.isEmpty()) {
-            failPlayback(primaryResolveError != null ? primaryResolveError : "player_error", "attempts-exhausted");
+            failPlayback("player_error", "attempts-exhausted");
             return;
         }
         Attempt next = remainingAttempts.remove(0);
@@ -833,7 +894,7 @@ public final class PlaybackService extends MediaBrowserService
         currentDurationMs = positiveDuration(attempt.durationMs, currentTrack.duration);
         buffering = true;
         Log.i(TAG, "attempt-open source=" + attempt.source + " host=" + attempt.host
-                + " quality=" + attempt.quality + " remaining=" + remainingAttempts.size());
+                + " quality=" + attempt.quality.label() + " remaining=" + remainingAttempts.size());
         loadLyricsAsync();
         try {
             final MediaPlayer nextPlayer = new MediaPlayer();
@@ -909,7 +970,7 @@ public final class PlaybackService extends MediaBrowserService
         long resumeAt = safePosition();
         String failedSource = activeAttempt != null ? activeAttempt.source : currentSource;
         String failedHost = activeAttempt != null ? activeAttempt.host : "";
-        String failedQuality = activeAttempt != null ? activeAttempt.quality : "";
+        String failedQuality = activeAttempt != null ? activeAttempt.quality.label() : "";
         Log.w(TAG, "stream-error what=" + what + " extra=" + extra
                 + " source=" + failedSource + " host=" + failedHost
                 + " quality=" + failedQuality + " remaining=" + remainingAttempts.size()
@@ -928,13 +989,7 @@ public final class PlaybackService extends MediaBrowserService
             resolveNeteaseMp3Fallback(generation, activeAttempt.neteaseId);
             return;
         }
-        if ("auto".equals(sourcePreference()) && !fallbackAttempted
-                && ("netease".equals(failedSource) || "qq".equals(failedSource))) {
-            fallbackAttempted = true;
-            resolveCrossSourceFallback(generation, failedSource);
-            return;
-        }
-        failPlayback("player_error", "stream-error");
+        tryOtherResolvedSource(generation, "stream-error");
     }
 
     private void resolveNeteaseMp3Fallback(final long generation, final String neteaseId) {
@@ -944,6 +999,9 @@ public final class PlaybackService extends MediaBrowserService
             try {
                 JSONObject response = MusicApi.get(getApplicationContext()).resolveTrackMp3Fallback(neteaseId);
                 attempt = attemptFromNetease(response, neteaseId, track == null ? 0L : track.duration, "mp3_fallback");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
             } catch (Exception error) {
                 Log.w(TAG, "netease-mp3-fallback-failed code=" + classifyErrorCode(error));
             }
@@ -953,11 +1011,8 @@ public final class PlaybackService extends MediaBrowserService
                 resolverTask = null;
                 if (resolved != null) {
                     prepareResolvedStream(generation, resolved);
-                } else if ("auto".equals(sourcePreference()) && !fallbackAttempted) {
-                    fallbackAttempted = true;
-                    resolveCrossSourceFallback(generation, "netease");
                 } else {
-                    failPlayback("player_error", "netease-mp3-fallback-failed");
+                    tryOtherResolvedSource(generation, "netease-mp3-fallback-failed");
                 }
             });
         });
@@ -966,37 +1021,37 @@ public final class PlaybackService extends MediaBrowserService
         publishState("netease-mp3-fallback");
     }
 
-    private void resolveCrossSourceFallback(final long generation, final String failedSource) {
-        final Track track = currentTrack;
-        final boolean targetNetease = "qq".equals(failedSource);
-        resolverTask = resolverExecutor.submit(() -> {
-            List<Attempt> resolved = null;
-            String errorCode = "stream_unavailable";
-            try {
-                resolved = targetNetease ? resolveNeteaseAttempts(track) : resolveQQAttempts(track);
-            } catch (Exception error) {
-                errorCode = classifyErrorCode(error);
-                Log.w(TAG, "cross-source-fallback-failed target=" + (targetNetease ? "netease" : "qq")
-                        + " code=" + errorCode + " type=" + error.getClass().getSimpleName());
-            }
-            final List<Attempt> attempts = resolved;
-            final String failure = errorCode;
-            handler.post(() -> {
-                if (destroyed || generation != playbackGeneration) return;
-                resolverTask = null;
-                if (attempts == null || attempts.isEmpty()) {
-                    String provider = track == null ? "netease" : track.provider;
-                    failPlayback(chooseAutoFailureCode(provider, "player_error", failure), "cross-source-fallback-failed");
-                } else {
-                    remainingAttempts.clear();
-                    remainingAttempts.addAll(attempts);
-                    openNextAttempt(generation);
-                }
-            });
-        });
-        updatePlaybackState();
-        updateNotification();
-        publishState(targetNetease ? "netease-fallback" : "qq-fallback");
+    private void tryOtherResolvedSource(long generation, String event) {
+        SourceSelection selection = sourceSelection;
+        if (selection == null || !"auto".equals(sourcePreference())
+                || !currentSource.equals(selection.selectedSource)) {
+            cancelSourceSelection();
+            failPlayback("player_error", event);
+            return;
+        }
+        boolean startedWithPrimary = selection.selectedSource.equals(selection.primarySource);
+        SourceResolution other = startedWithPrimary ? selection.secondary : selection.primary;
+        if (shouldRetryAlternateResolution(other, selection.networkRetryAttempted)) {
+            selection.networkRetryAttempted = true;
+            resolveSelectionSource(generation, currentTrack, selection, !startedWithPrimary);
+            other = null;
+        }
+        selection.waitingForFallback = other == null;
+        if (other == null) {
+            updatePlaybackState();
+            updateNotification();
+            publishState("waiting-for-source-fallback");
+        } else if (!other.isPlayable()) {
+            failPlayback(chooseAutoFailureCode(selection.primarySource, "player_error", other.error),
+                    "cross-source-fallback-failed");
+        } else {
+            remainingAttempts.addAll(other.attempts);
+            openNextAttempt(generation);
+        }
+    }
+
+    static boolean shouldRetryAlternateResolution(SourceResolution other, boolean alreadyRetried) {
+        return !alreadyRetried && other != null && "network_error".equals(other.error);
     }
 
     static String classifyErrorCode(Throwable error) {
@@ -1295,7 +1350,9 @@ public final class PlaybackService extends MediaBrowserService
         playWhenReady = false;
         resumeOnFocusGain = false;
         resumeAfterSystemCall = false;
-        if (buffering && !playerPrepared && resolverTask != null) {
+        boolean resolvingStream = sourceSelection != null
+                && (sourceSelection.selectedSource == null || sourceSelection.waitingForFallback);
+        if (buffering && !playerPrepared && (resolverTask != null || resolvingStream)) {
             playbackGeneration++;
             cancelNetworkTasks();
             buffering = false;
@@ -1602,10 +1659,20 @@ public final class PlaybackService extends MediaBrowserService
             resolverTask.cancel(true);
             resolverTask = null;
         }
+        cancelSourceSelection();
         if (artworkTask != null) {
             artworkTask.cancel(true);
             artworkTask = null;
         }
+    }
+
+    private void cancelSourceSelection() {
+        SourceSelection selection = sourceSelection;
+        if (selection == null) return;
+        sourceSelection = null;
+        handler.removeCallbacks(selection.selectAvailable);
+        if (selection.primaryTask != null) selection.primaryTask.cancel(true);
+        if (selection.secondaryTask != null) selection.secondaryTask.cancel(true);
     }
 
     private void refreshQueue() {
@@ -1763,6 +1830,7 @@ public final class PlaybackService extends MediaBrowserService
         if (state != null) {
             state.remove("lyricsTargets");
             state.remove("playWhenReady");
+            state.remove("quality");
         }
         return state;
     }
@@ -2015,6 +2083,7 @@ public final class PlaybackService extends MediaBrowserService
             if (includeTransient) {
                 state.put("playWhenReady", playWhenReady);
                 state.put("lyricsTargets", lyricTargetsJson(currentLyricTargets()));
+                state.put("quality", currentStreamQuality());
             }
             // Lets the UI extrapolate the position between the once-per-second updates.
             state.put("updatedAt", System.currentTimeMillis());
@@ -2217,6 +2286,11 @@ public final class PlaybackService extends MediaBrowserService
         return "auto";
     }
 
+    private String currentStreamQuality() {
+        Attempt attempt = activeAttempt;
+        return playerPrepared && attempt != null ? attempt.quality.label() : "";
+    }
+
     private static boolean isBluetoothMediaOutput(int type) {
         return type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
                 || type == AudioDeviceInfo.TYPE_BLE_HEADSET
@@ -2241,19 +2315,42 @@ public final class PlaybackService extends MediaBrowserService
         return "off";
     }
 
-    private static final class ResolutionPlan {
+    static final class SourceResolution {
         final List<Attempt> attempts;
-        final boolean usedFallback;
-        final String primaryError;
+        final String error;
 
-        ResolutionPlan(List<Attempt> attempts, boolean usedFallback, String primaryError) {
+        SourceResolution(List<Attempt> attempts, String error) {
             this.attempts = attempts;
-            this.usedFallback = usedFallback;
-            this.primaryError = primaryError;
+            this.error = error;
+        }
+
+        boolean isPlayable() {
+            return !attempts.isEmpty();
         }
     }
 
-    private static final class Attempt {
+    private final class SourceSelection {
+        final String primarySource, secondarySource, requestedPreference;
+        final Runnable selectAvailable;
+        Future<?> primaryTask, secondaryTask;
+        SourceResolution primary, secondary;
+        String selectedSource;
+        boolean qualityWindowElapsed;
+        boolean waitingForFallback;
+        boolean networkRetryAttempted;
+
+        SourceSelection(long generation, String catalogProvider, String requestedPreference) {
+            primarySource = "qq".equals(catalogProvider) ? "qq" : "netease";
+            secondarySource = "qq".equals(primarySource) ? "netease" : "qq";
+            this.requestedPreference = requestedPreference;
+            selectAvailable = () -> {
+                qualityWindowElapsed = true;
+                startInitialPlayback(generation, this);
+            };
+        }
+    }
+
+    static final class Attempt {
         final String url;
         final String source;
         final long durationMs;
@@ -2261,13 +2358,12 @@ public final class PlaybackService extends MediaBrowserService
         final String mediaMid;
         final boolean verifiedQqMatch;
         final String neteaseId;
-        final String quality;
-        final String codecType;
+        final StreamQuality quality;
         final String matchReason;
         final String host;
 
         Attempt(String url, String source, long durationMs, String qqMid, String mediaMid,
-                boolean verifiedQqMatch, String neteaseId, String quality, String codecType,
+                boolean verifiedQqMatch, String neteaseId, StreamQuality quality,
                 String matchReason, String host) {
             this.url = url;
             this.source = source;
@@ -2276,15 +2372,13 @@ public final class PlaybackService extends MediaBrowserService
             this.mediaMid = mediaMid == null ? "" : mediaMid;
             this.verifiedQqMatch = verifiedQqMatch;
             this.neteaseId = neteaseId == null ? "" : neteaseId;
-            this.quality = quality == null ? "" : quality;
-            this.codecType = codecType == null ? "" : codecType;
+            this.quality = quality;
             this.matchReason = matchReason == null ? "" : matchReason;
             this.host = host == null ? "" : host;
         }
 
         boolean isNonMp3Netease() {
-            return "netease".equals(source) && !neteaseId.isEmpty()
-                    && !"mp3".equalsIgnoreCase(codecType);
+            return "netease".equals(source) && !neteaseId.isEmpty() && !quality.isMp3();
         }
     }
 
