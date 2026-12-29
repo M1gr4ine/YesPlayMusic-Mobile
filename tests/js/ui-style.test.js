@@ -75,65 +75,49 @@ function createHarness(nativeSettings, systemDark) {
   return { app, state, docEl, themeMeta, themeButtons, uiButtons, saved, chromeCalls };
 }
 
-test('readSettings defaults uiStyle to classic and ignores unknown values', () => {
-  const ctx = createHarness({ theme: 'light', uiStyle: 'unknown-style' }, false);
-  ctx.app.readSettings();
-  assert.equal(ctx.state.settings.uiStyle, 'classic');
-  assert.equal(ctx.docEl.dataset.ui, 'classic');
-  assert.equal(ctx.docEl.dataset.theme, 'light');
-  assert.equal(ctx.themeMeta.content, '#f6f5f1');
-  assert.equal(ctx.uiButtons[0].selected, true);
-  assert.equal(ctx.uiButtons[0].ariaChecked, 'true');
-  assert.equal(ctx.uiButtons[1].selected, false);
-  assert.equal(ctx.uiButtons[1].ariaChecked, 'false');
-});
+function assertStyle(ctx, style, theme, color, dark) {
+  assert.equal(ctx.state.settings.uiStyle, style);
+  assert.deepEqual(ctx.docEl.dataset, { ui: style, theme });
+  assert.equal(ctx.themeMeta.content, color);
+  assert.equal(ctx.chromeCalls.at(-1), dark);
+  for (const [buttons, key, value] of [[ctx.uiButtons, 'uiChoice', style], [ctx.themeButtons, 'themeChoice', theme]]) {
+    assert.deepEqual(buttons.filter(button => button.selected).map(button => button.dataset[key]), [value]);
+    assert.deepEqual(buttons.filter(button => button.ariaChecked === 'true').map(button => button.dataset[key]), [value]);
+    assert.ok(buttons.every(button => button.ariaChecked === String(button.selected)));
+  }
+}
 
-test('saveSettings switches cleanly between classic and material3 across light and dark modes', () => {
-  const ctx = createHarness({ theme: 'dark', uiStyle: 'classic' }, false);
-  ctx.app.readSettings();
-  assert.equal(ctx.themeMeta.content, '#121211');
-  assert.deepEqual(ctx.chromeCalls, [true]);
-
-  ctx.app.saveSettings({ uiStyle: 'material3' });
-  assert.equal(ctx.docEl.dataset.ui, 'material3');
-  assert.equal(ctx.themeMeta.content, '#121318');
-  assert.equal(ctx.uiButtons[1].selected, true);
-  assert.equal(ctx.uiButtons[1].ariaChecked, 'true');
-  assert.equal(ctx.saved.at(-1).uiStyle, 'material3');
-
-  ctx.app.saveSettings({ theme: 'light' });
-  assert.equal(ctx.docEl.dataset.theme, 'light');
-  assert.equal(ctx.themeMeta.content, '#fbf8ff');
-  assert.equal(ctx.chromeCalls.at(-1), false);
-
-  ctx.app.saveSettings({ uiStyle: 'classic' });
-  assert.equal(ctx.docEl.dataset.ui, 'classic');
-  assert.equal(ctx.themeMeta.content, '#f6f5f1');
-  assert.equal(ctx.saved.at(-1).uiStyle, 'classic');
-});
-
-test('new styles survive read and save across theme changes', () => {
-  for (const [index, style, light, dark] of [
-    [2, 'immersive', '#f8f5f1', '#111024'],
-    [3, 'swiss', '#f6f3eb', '#1c1a18']
-  ]) {
-    const initial = createHarness({ theme: 'system', uiStyle: style }, true);
-    initial.app.readSettings();
-    assert.equal(initial.docEl.dataset.ui, style);
-    assert.equal(initial.themeMeta.content, dark);
-    assert.equal(initial.chromeCalls.at(-1), true);
-    assert.equal(initial.uiButtons[index].ariaChecked, 'true');
-    initial.app.saveSettings({ theme: 'light' });
-    assert.equal(initial.docEl.dataset.ui, style);
-    assert.equal(initial.themeMeta.content, light);
-    assert.equal(initial.saved.at(-1).uiStyle, style);
-    assert.equal(initial.chromeCalls.at(-1), false);
-    const restored = createHarness(initial.saved.at(-1), false);
-    restored.app.readSettings();
-    assert.equal(restored.docEl.dataset.ui, style);
-    assert.equal(restored.docEl.dataset.theme, 'light');
-    restored.app.saveSettings({ uiStyle: 'classic' });
-    assert.equal(restored.uiButtons[index].ariaChecked, 'false');
-    assert.equal(restored.uiButtons[0].ariaChecked, 'true');
+test('readSettings defaults to classic for missing or unknown styles', () => {
+  for (const uiStyle of [undefined, 'unknown-style']) {
+    const ctx = createHarness({ theme: 'light', uiStyle }, false);
+    ctx.app.readSettings();
+    assertStyle(ctx, 'classic', 'light', '#f6f5f1', false);
   }
 });
+
+for (const [style, light, dark] of [
+  ['classic', '#f6f5f1', '#121211'],
+  ['material3', '#fbf8ff', '#121318'],
+  ['immersive', '#f8f5f1', '#111024'],
+  ['swiss', '#f6f3eb', '#1c1a18']
+]) {
+  test(`${style} and theme can change and round trip independently`, () => {
+    for (const [theme, systemDark, isDark] of [
+      ['system', true, true], ['system', false, false], ['dark', false, true], ['light', true, false]
+    ]) {
+      const ctx = createHarness({ theme, uiStyle: 'classic' }, systemDark);
+      ctx.app.readSettings();
+      ctx.app.saveSettings({ uiStyle: style });
+      assertStyle(ctx, style, theme, isDark ? dark : light, isDark);
+
+      const savedTheme = isDark ? 'light' : 'dark';
+      ctx.app.saveSettings({ theme: savedTheme });
+      const restored = createHarness(ctx.saved.at(-1), systemDark);
+      restored.app.readSettings();
+      assertStyle(restored, style, savedTheme, isDark ? light : dark, !isDark);
+      restored.app.saveSettings({ uiStyle: 'classic' });
+      assertStyle(restored, 'classic', savedTheme, isDark ? '#f6f5f1' : '#121211', !isDark);
+      assert.equal(restored.saved.at(-1).uiStyle, 'classic');
+    }
+  });
+}

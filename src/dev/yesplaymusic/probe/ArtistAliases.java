@@ -105,6 +105,12 @@ final class ArtistAliases {
 
     private static void collectAliases(List<String> target, JSONObject artist) {
         for (String field : ALIAS_FIELDS) collectStrings(target, artist.opt(field));
+        // QQ can put the original spelling only in the singer's display title.
+        String title = stringField(artist, "title");
+        String prefix = artistName(artist) + " (";
+        if (title.startsWith(prefix) && title.endsWith(")")) {
+            target.add(title.substring(prefix.length(), title.length() - 1));
+        }
     }
 
     private static void collectStrings(List<String> target, Object value) {

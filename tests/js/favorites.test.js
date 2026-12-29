@@ -11,11 +11,12 @@ const FAVORITE_FUNCTIONS = [
   'loadTrackActionFavorite', 'writeFavorite', 'toggleTrackActionFavorite'
 ];
 
-const qqTrack = { id: 'qq:002mdBXj3BYeJz', qqMid: '002mdBXj3BYeJz', provider: 'qq', title: '花', artist: '藤井风', duration: 246000 };
-const neteaseTrack = { id: '681234', provider: 'netease', title: '花', artist: '藤井風', duration: 246000 };
+const qqTrack = { id: 'qq:SongMid', qqMid: 'SongMid', provider: 'qq', title: 'Fixture', artist: 'Artist',
+  duration: 246000, artistAliases: ['Alias'], artistMembers: [{ name: 'Artist', aliases: ['Alias'] }] };
+const neteaseTrack = { id: '681234', provider: 'netease', title: 'Fixture', artist: 'Artist', duration: 246000 };
 
 function defaultResponse(method, args) {
-  if (method === 'matchTrack') return { code: 200, matched: true, id: '918273', title: '花', artist: '藤井風' };
+  if (method === 'matchTrack') return { code: 200, matched: true, id: '918273', title: 'Fixture', artist: 'Artist' };
   if (method === 'likeStatus') return { code: 200, loggedIn: true, liked: false };
   if (method === 'setLiked') return { code: 200, loggedIn: true, liked: !!args.liked };
   return { code: 200 };
@@ -47,14 +48,37 @@ async function play(favorites, track) {
   await favorites.app.loadFavoriteStatus(track);
 }
 
-test('a NetEase catalog song is favorited by its own ID even when QQ supplies the stream', async () => {
-  const favorites = createFavorites();
-  await play(favorites, neteaseTrack);
-  await favorites.app.toggleFavorite();
-  assert.deepEqual(favorites.methods(), ['likeStatus', 'setLiked']);
-  assert.deepEqual(favorites.calls.map(call => call.args.id), ['681234', '681234']);
-  assert.equal(favorites.heartLiked(), true);
-});
+for (const [track, catalogId] of [[neteaseTrack, neteaseTrack.id], [qqTrack, '918273']]) {
+  test(`the ${track.provider} catalog chooses the favorite target across sources and controls`, async () => {
+    for (const source of ['netease', 'qq']) {
+      for (const fromMenu of [false, true]) {
+        const favorites = createFavorites();
+        const { app, calls } = favorites;
+        app.state.media.source = source;
+        await play(favorites, track);
+        assert.deepEqual(favorites.methods(), track === qqTrack ? ['matchTrack', 'likeStatus'] : ['likeStatus']);
+
+        if (fromMenu) {
+          const actions = { track, key: app.favoriteTrackKey(track), generation: 1, view: 'menu' };
+          app.trackActions = actions;
+          await app.loadTrackActionFavorite(actions);
+          await app.toggleTrackActionFavorite();
+          assert.equal(app.trackActions, null);
+          assert.equal(app.$('#mini-like').classList.contains('favorite-pop'), false);
+        } else await app.toggleFavorite();
+
+        for (const match of calls.filter(call => call.method === 'matchTrack')) {
+          assert.deepEqual(match.args.artistAliases, track.artistAliases);
+          assert.deepEqual(match.args.artistMembers, track.artistMembers);
+        }
+        for (const status of calls.filter(call => call.method === 'likeStatus')) assert.equal(status.args.id, catalogId);
+        assert.deepEqual(calls.filter(call => call.method === 'setLiked').map(call => [call.args.id, call.args.liked]),
+          [[catalogId, true]]);
+        assert.equal(favorites.heartLiked(), true);
+      }
+    }
+  });
+}
 
 test('the full player and mini hearts only change after a confirmed write', async () => {
   let finish;
@@ -80,19 +104,6 @@ test('the full player and mini hearts only change after a confirmed write', asyn
   assert.equal(full.attributes['aria-pressed'], 'true');
   assert.equal(mini.attributes['aria-pressed'], 'true');
   assert.equal(full.disabled, false);
-});
-
-test('a QQ catalog song is favorited through its matched NetEase ID, forwarding artist aliases', async () => {
-  const favorites = createFavorites();
-  const track = Object.assign({}, qqTrack, { artistAliases: ['Fujii Kaze'],
-    artistMembers: [{ name: '藤井风', aliases: ['Fujii Kaze'] }] });
-  await play(favorites, track);
-  await favorites.app.toggleFavorite();
-  assert.deepEqual(favorites.methods(), ['matchTrack', 'likeStatus', 'setLiked']);
-  assert.deepEqual(favorites.calls[0].args.artistAliases, ['Fujii Kaze']);
-  assert.deepEqual(favorites.calls[0].args.artistMembers, track.artistMembers);
-  assert.equal(favorites.calls[2].args.id, '918273');
-  assert.equal(favorites.calls[2].args.liked, true);
 });
 
 test('an unmatched QQ song is never written and explains why', async () => {
@@ -141,21 +152,6 @@ test('reloading the same song keeps the red heart instead of blinking it off', a
 
   favorites.app.invalidateFavoriteStatus(false);
   assert.equal(favorites.heartLiked(), false, 'logout clears the heart');
-});
-
-test('the track action sheet writes the same NetEase target and updates the mini heart', async () => {
-  const favorites = createFavorites();
-  await play(favorites, qqTrack);
-  const actions = { track: qqTrack, key: favorites.app.favoriteTrackKey(qqTrack), generation: 5, view: 'menu', favorite: {}, target: null };
-  favorites.app.trackActions = actions;
-  await favorites.app.loadTrackActionFavorite(actions);
-  await favorites.app.toggleTrackActionFavorite();
-  const writes = favorites.calls.filter(call => call.method === 'setLiked');
-  assert.equal(writes.length, 1);
-  assert.equal(writes[0].args.id, '918273');
-  assert.equal(favorites.heartLiked(), true);
-  assert.equal(favorites.app.trackActions, null);
-  assert.equal(favorites.app.$('#mini-like').classList.contains('favorite-pop'), false);
 });
 
 test('dismissing a menu keeps its write exclusive and updates the player on confirmation', async () => {

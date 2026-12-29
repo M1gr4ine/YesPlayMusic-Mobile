@@ -1,10 +1,10 @@
 package dev.yesplaymusic.probe;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -33,7 +33,7 @@ public final class LrcLines {
             try { offset = Long.parseLong(offsetMatch.group(1).replace("+", "")); }
             catch (NumberFormatException ignored) { }
         }
-        Map<Long, String> byTime = new HashMap<>();
+        Map<Long, String> byTime = new TreeMap<>();
         for (String raw : text.split("\n")) {
             String line = raw.trim();
             if (line.isEmpty()) continue;
@@ -50,13 +50,12 @@ public final class LrcLines {
             }
         }
         if (byTime.isEmpty()) return EMPTY;
-        List<Long> keys = new ArrayList<>(byTime.keySet());
-        Collections.sort(keys);
-        long[] times = new long[keys.size()];
-        String[] texts = new String[keys.size()];
-        for (int i = 0; i < keys.size(); i++) {
-            times[i] = keys.get(i);
-            texts[i] = byTime.get(keys.get(i));
+        long[] times = new long[byTime.size()];
+        String[] texts = new String[byTime.size()];
+        int i = 0;
+        for (Map.Entry<Long, String> entry : byTime.entrySet()) {
+            times[i] = entry.getKey();
+            texts[i++] = entry.getValue();
         }
         return new LrcLines(times, texts);
     }
@@ -75,15 +74,9 @@ public final class LrcLines {
 
     /** Index of the last line starting at or before the position, or -1 before the first line. */
     public int indexAt(long positionMs) {
-        int low = 0, high = times.length - 1, found = -1;
-        while (low <= high) {
-            int middle = (low + high) >>> 1;
-            if (times[middle] <= positionMs) {
-                found = middle;
-                low = middle + 1;
-            } else high = middle - 1;
-        }
-        return found;
+        int hit = Arrays.binarySearch(times, positionMs);
+        // For a miss the library returns -insertionPoint - 1. Select its predecessor.
+        return hit >= 0 ? hit : -hit - 2;
     }
 
     public String text(int index) {

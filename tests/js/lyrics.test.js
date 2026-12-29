@@ -27,13 +27,13 @@ test('pairs translation lines without losing untimed metadata or blank lyrics', 
   assert.deepEqual(paired, [{ time: 4000, text: '远处的灯', translation: '远方灯火' }]);
 });
 
-test('pairs QQ translations whose timestamps drift and skips "//" placeholders', () => {
-  const lines = parseLrc('[00:05.10]詞\n[00:22.48]夜\n[00:30.00]雪', '[00:05.10]//\n[00:22.47]夜晚\n[00:30.03]下雪');
-  assert.deepEqual(lines, [
-    { time: 5100, text: '詞', translation: '' },
-    { time: 22480, text: '夜', translation: '夜晚' },
-    { time: 30000, text: '雪', translation: '下雪' }
-  ]);
+test('translation drift is inclusive at 300 ms and QQ placeholders never create lines', () => {
+  for (const delta of [-301, -300, -1, 0, 1, 300, 301]) {
+    const lines = parseLrc('[00:02]a\n[00:05]b', `[offset:${delta}]\n[00:02]//\n[00:05]B`);
+    assert.equal(lines[0].translation, '');
+    assert.equal(lines.length, Math.abs(delta) <= 300 ? 2 : 3);
+    assert.equal(lines.find(line => line.translation === 'B').time, Math.abs(delta) <= 300 ? 5000 : 5000 + delta);
+  }
 });
 
 test('filters known timed metadata while retaining sections and text after tags', () => {
@@ -54,11 +54,18 @@ test('filters known timed metadata while retaining sections and text after tags'
   ]);
 });
 
-test('selects the last lyric at or before the current playback position', () => {
-  const lines = parseLrc('[00:02.00]第一行\n[00:05.50]第二行\n[00:09.00]第三行');
-  assert.equal(activeIndex(lines, 0), -1);
-  assert.equal(activeIndex(lines, 2000), 0);
-  assert.equal(activeIndex(lines, 8999), 1);
-  assert.equal(activeIndex(lines, 9000), 2);
-  assert.equal(activeIndex([], 9000), -1);
+test('seeking returns the predecessor in every sparse four-stamp timeline, including offset collisions', () => {
+  for (let mask = 0; mask < 16; mask++) {
+    for (const offset of [-2000, 0, 250]) {
+      const stamps = [1, 2, 3, 4].filter(t => mask & (1 << (t - 1)));
+      const source = stamps.reverse().map(t => `[00:0${t}]t${t}`).join('\n');
+      const lines = parseLrc(`[offset:${offset}]\n${source}`);
+      const times = [...new Set(stamps.map(t => Math.max(0, t * 1000 + offset)))].reverse();
+      assert.deepEqual(lines.map(line => line.time), times);
+      for (const position of [0, ...times.flatMap(t => [t - 1, t, t + 1])]) {
+        const expected = times.filter(t => t <= Math.max(0, position)).length - 1;
+        assert.equal(activeIndex(lines, position), expected, `${mask}, ${offset}, ${position}`);
+      }
+    }
+  }
 });

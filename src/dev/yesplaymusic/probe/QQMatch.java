@@ -3,6 +3,7 @@ package dev.yesplaymusic.probe;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -19,6 +20,7 @@ public final class QQMatch {
 
     /** Maximum duration gap allowed when selecting a cross-source recording. */
     public static final long UNM_DURATION_MS = 5000;
+    private static final int CLOSE_DURATION_SCORE = 20;
 
     // Traditional Chinese / Japanese shinjitai forms that NetEase keeps but QQ often lists in simplified form
     // (米津玄師 vs 米津玄师, 宇多田 titles, 桜 vs 樱). Index-aligned: FOLD_FROM[i] becomes FOLD_TO[i].
@@ -55,18 +57,30 @@ public final class QQMatch {
     private static final Pattern EDITION = Pattern.compile(
             "\\d|(?<![a-z0-9])(?:pt|part|vol|chapter|disc|ver|version|edition|reprise|intro|outro|"
                     + "short|extended|tv|radio|size|piano|strings|orchestral|arrange|inst|vocal|concert|tour|session|"
-                    + "solo|duet|take|recording|deluxe|bonus|rework|dub|remake|"
+                    + "solo|duet|take|recording|deluxe|bonus|rework|dub|remake|movement|overture|finale|"
                     + "ii|iii|iv)(?![a-z0-9])|^[上下中前后]$|第.+[部章话]|巡演|公演|再录|"
                     + "ライブ|カバー|カラオケ|オルゴール|弾き語り|インスト|ピアノ|钢琴|纯音|演奏|伴唱");
 
-    /** Minimal recording metadata used by cross-source selection. */
+    private static final Pattern CONTENT = Pattern.compile("[（(\\[【|]\\s*(clean|explicit)\\s*(?=[）)\\]】|])");
+    private static final Pattern MASTER = Pattern.compile("(\\d{4}) remaster(?:ed)?|remaster(?:ed)? (\\d{4})");
+    private static final Pattern ALBUM_EDITION = Pattern.compile(
+            "(?<![a-z0-9])(?:live(?: at| in| from| recording| version|$|[)\\]])|concert|remix(?:es)?|mix|"
+                    + "karaoke|instrumental|piano|unplugged|acoustic|demo)(?![a-z0-9])"
+                    + "|现场|演唱会|伴奏|钢琴|混音|纯音乐|ライブ|カラオケ");
+    private static final Pattern COVER_ALBUM = Pattern.compile("(?<![a-z0-9])covers?(?![a-z0-9])|翻唱");
+    private static final Pattern NAMED_MIX = Pattern.compile("(?<![a-z0-9])(?:remix|mix)(?![a-z0-9])|混音");
+    private static final Pattern GENERIC_MIX = Pattern.compile("original|album|single|club");
+
+    /** Normalize the target once, including the lead's own aliases, never a guest's aliases. */
     static final class Song {
         final String title;
         final String qqOriginalTitle;
         final String artist;
         final String album;
-        final List<String> artistAliases;
-        final List<ArtistAliases.Member> artistMembers;
+        final Set<String> lead;
+        final String name, subtitleBase, release, content, master;
+        final Set<String> tags;
+        final boolean editionAlbum, coverAlbum;
         final long duration;
 
         Song(String title, String artist, String album, List<String> artistAliases,
@@ -80,14 +94,75 @@ public final class QQMatch {
             this.qqOriginalTitle = qqOriginalTitle;
             this.artist = artist;
             this.album = album == null ? "" : album;
-            this.artistAliases = artistAliases;
-            this.artistMembers = artistMembers;
             this.duration = duration;
+            lead = leadArtistTokens(artist, artistAliases, artistMembers);
+            name = mainTitle(title);
+            String base = hasSubtitle(title) ? cleanSearchTitle(title) : title;
+            subtitleBase = !base.equals(title) && title.startsWith(base) && !mainTitle(base).equals(name) ? base : "";
+            release = mainTitle(this.album);
+            tags = versionTags(title);
+            String metadata = fold(title + " " + this.album);
+            Matcher label = CONTENT.matcher(metadata);
+            content = label.find() ? label.group(1) : "";
+            Matcher year = MASTER.matcher(metadata);
+            master = year.find() ? year.group().replaceAll("[^0-9]", "") : "";
+            String albumText = fold(this.album);
+            editionAlbum = ALBUM_EDITION.matcher(albumText).find();
+            coverAlbum = COVER_ALBUM.matcher(albumText).find();
         }
 
         static Song of(Track track) {
             return new Song(track.title, track.artist, track.album,
                     track.artistAliases, track.artistMembers, track.duration, track.qqOriginalTitle);
+        }
+
+        boolean sameLead(Song other) {
+            return !Collections.disjoint(lead, other.lead);
+        }
+
+        boolean hasNamedVersion() {
+            Matcher parts = BRACKET.matcher(fold(title));
+            while (parts.find()) {
+                for (String part : parts.group(1).split("\\|")) {
+                    if (namedVersion(part.trim())) return true;
+                }
+            }
+            int suffix = title.lastIndexOf(" - ");
+            return suffix > 0 && namedVersion(fold(title.substring(suffix + 3)).trim());
+        }
+
+        private static boolean namedVersion(String label) {
+            if (BENIGN.matcher(label).matches()) return false;
+            boolean edition = label.endsWith("版");
+            String stem = edition ? label.substring(0, label.length() - 1) : label;
+            Matcher mix = NAMED_MIX.matcher(stem);
+            if (mix.find()) {
+                stem = mix.replaceAll("").trim();
+                if (GENERIC_MIX.matcher(stem).matches()) return false;
+            } else if (!edition || Arrays.asList(CJK_TAGS).contains(label)) {
+                return false;
+            }
+            return !normalize(stem).isEmpty() && versionTags(stem).isEmpty() && !EDITION.matcher(stem).find();
+        }
+
+        boolean hasVersionLabel() {
+            Matcher parts = BRACKET.matcher(title);
+            while (parts.find()) {
+                if (!versionTags(parts.group(1)).isEmpty()) return true;
+            }
+            int suffix = title.lastIndexOf(" - ");
+            return suffix > 0 && !versionTags(title.substring(suffix + 3)).isEmpty();
+        }
+
+        boolean conflictsWith(Song other) {
+            return (!content.isEmpty() && !other.content.isEmpty() && !content.equals(other.content))
+                    || (!master.isEmpty() && !other.master.isEmpty() && !master.equals(other.master));
+        }
+
+        boolean matchesDetail(Song detail) {
+            return name.equals(detail.name) && tags.equals(detail.tags) && sameLead(detail)
+                    && release.equals(detail.release) && !conflictsWith(detail)
+                    && duration / 1000 == detail.duration / 1000;
         }
     }
 
@@ -116,12 +191,8 @@ public final class QQMatch {
         return "";
     }
 
-    private static boolean isBenignAnnotation(String annotation) {
-        if (annotation.isEmpty()) return false;
-        for (String part : annotation.split("\\s*\\|\\s*")) {
-            if (!BENIGN.matcher(part.trim()).matches()) return false;
-        }
-        return true;
+    static boolean hasSubtitle(String title) {
+        return BRACKET.matcher(title).find() && CJK.matcher(title).find();
     }
 
     private static String cleanSearchTitle(String title) {
@@ -145,7 +216,7 @@ public final class QQMatch {
         return cleaned.isEmpty() ? raw : cleaned;
     }
 
-    private static TreeSet<String> versionTags(String value) {
+    static TreeSet<String> versionTags(String value) {
         String text = fold(value);
         Matcher latin = LATIN_TAG.matcher(text);
         TreeSet<String> tags = new TreeSet<>();
@@ -162,10 +233,11 @@ public final class QQMatch {
         }
         Matcher brackets = BRACKET.matcher(text);
         while (brackets.find()) {
-            String annotation = brackets.group(1).trim();
-            if (annotation.endsWith("版") && !isBenignAnnotation(annotation)) {
-                String normalized = normalize(annotation);
-                if (!normalized.isEmpty()) tags.add("ver:" + normalized);
+            for (String part : brackets.group(1).split("\\|")) {
+                String segment = part.trim();
+                if (segment.endsWith("版") && !BENIGN.matcher(segment).matches()) {
+                    tags.add("ver:" + normalize(segment));
+                }
             }
         }
         return tags;
@@ -217,26 +289,14 @@ public final class QQMatch {
         return !a.isEmpty() && a.equals(b) && versionTags(left).equals(versionTags(right));
     }
 
-    static boolean sameAlbum(String left, String right) {
-        String a = mainTitle(left), b = mainTitle(right);
-        return !a.isEmpty() && a.equals(b);
-    }
-
-    /** Accepts asymmetric language annotations (e.g. "K歌之王" vs "K歌之王 (粤语)") when callers verify sameAlbum. */
-    private static boolean sameTitleExceptLanguage(String left, String right) {
-        String a = mainTitle(left, true), b = mainTitle(right, true);
-        if (a.isEmpty() || !a.equals(b)) return false;
-        boolean leftHasLang = false, rightHasLang = false;
-        Set<String> leftOther = new TreeSet<>(), rightOther = new TreeSet<>();
-        for (String tag : versionTags(left)) {
-            if (LANGUAGE_TAGS.contains(tag)) leftHasLang = true;
-            else leftOther.add(tag);
-        }
-        for (String tag : versionTags(right)) {
-            if (LANGUAGE_TAGS.contains(tag)) rightHasLang = true;
-            else rightOther.add(tag);
-        }
-        return leftHasLang != rightHasLang && leftOther.equals(rightOther);
+    private static boolean sameTitleExceptLanguage(Song left, Song right) {
+        Set<String> leftOther = new LinkedHashSet<>(left.tags);
+        Set<String> rightOther = new LinkedHashSet<>(right.tags);
+        boolean leftHasLang = leftOther.removeAll(LANGUAGE_TAGS);
+        boolean rightHasLang = rightOther.removeAll(LANGUAGE_TAGS);
+        if (leftHasLang == rightHasLang || !leftOther.equals(rightOther)) return false;
+        String name = mainTitle(left.title, true);
+        return !name.isEmpty() && name.equals(mainTitle(right.title, true));
     }
 
     /** UNM search keyword: "title - artist1 / artist2". */
@@ -259,78 +319,127 @@ public final class QQMatch {
         return keyword(cleanedTitle, lead);
     }
 
+    /** Search hints have no playback authority until the catalog details verify them. */
+    static final class Selection<T> {
+        final List<T> matches = new ArrayList<>();
+        final List<T> unconfirmed = new ArrayList<>();
+        T detail;
+
+        T releaseToCheck() {
+            return matches.isEmpty() && unconfirmed.size() == 1 ? unconfirmed.get(0) : null;
+        }
+    }
+
     private static final class Ranked<T> {
         final T item;
-        final int tier;
-        final int priority;
+        final int score;
+        final boolean inferredLanguage;
+        final boolean sameLead;
 
-        Ranked(T item, int tier, int priority) {
+        Ranked(T item, int score, boolean inferredLanguage, boolean sameLead) {
             this.item = item;
-            this.tier = tier;
-            this.priority = priority;
+            this.score = score;
+            this.inferredLanguage = inferredLanguage;
+            this.sameLead = sameLead;
         }
     }
 
-    /**
-     * Selects matching recordings in provider order:
-     * 1. Match the displayed title first. A one-sided language tag requires the same album.
-     *    A QQ original title additionally requires a close duration and a matching lead artist.
-     * 2. Duration tiers: within 5s; then same-master drift (both at least 60s, gap at most 15s and 10%);
-     *    then unknown duration. A known duration outside these is never chosen, so previews stay out.
-     * 3. Within each tier, ranks by sameAlbum > exactTitle > artistOverlap > original provider order.
-     *    Reverse matching sets requireArtistOverlap=true.
-     */
-    static <T> List<T> select(Song target, List<T> candidates, Function<T, Song> toSong, boolean requireArtistOverlap) {
-        if (candidates.isEmpty() || mainTitle(target.title).isEmpty()) return Collections.emptyList();
-        Set<String> targetArtists = artistTokens(target);
-        if (requireArtistOverlap && targetArtists.isEmpty()) return Collections.emptyList();
+    static <T> List<T> select(Song target, List<T> candidates, Function<T, Song> toSong, boolean reverse) {
+        return rank(target, candidates, toSong, reverse).matches;
+    }
 
-        List<Ranked<T>> accepted = new ArrayList<>();
+    /** Rank only independent matches. A denied grant must never promote a conflicting version. */
+    static <T> Selection<T> rank(Song target, List<T> candidates, Function<T, Song> toSong, boolean reverse) {
+        Selection<T> result = new Selection<>();
+        if (target.name.isEmpty()) return result;
+        List<Ranked<T>> eligible = new ArrayList<>();
+        Set<String> languages = new LinkedHashSet<>();
+        boolean foundLead = false;
+        int detailScore = 0;
         for (T item : candidates) {
-            Song candidate = toSong.apply(item);
-            int tier = durationTier(target.duration, candidate.duration);
-            if (tier < 0) continue;
-            boolean albumMatch = sameAlbum(target.album, candidate.album);
-            boolean exactTitle = sameRecordingTitle(target.title, candidate.title);
-            if (!exactTitle && !(albumMatch && sameTitleExceptLanguage(target.title, candidate.title))) {
-                // QQ can append an English translation or romanization to an East Asian title.
-                // A shared guest or an unknown duration cannot establish that it is the same recording.
-                if (tier != 0 || target.duration <= 0) continue;
-                if (requireArtistOverlap && (!albumMatch || !normalize(target.album).equals(normalize(candidate.album)))) continue;
-                Song qq = requireArtistOverlap ? target : candidate;
-                Song netease = requireArtistOverlap ? candidate : target;
-                String original = qq.qqOriginalTitle;
-                if (original.isEmpty() || !qq.title.startsWith(original) || !original.equals(cleanSearchTitle(qq.title))
-                        || !sameRecordingTitle(original, netease.title)
-                        || Collections.disjoint(leadArtistTokens(target), leadArtistTokens(candidate))) continue;
+            Song hit = toSong.apply(item);
+            int duration = durationScore(target.duration, hit.duration);
+            if (duration < 0 || target.conflictsWith(hit)) continue;
+            boolean album = !target.release.isEmpty() && target.release.equals(hit.release);
+            boolean lead = target.sameLead(hit);
+            boolean exact = target.name.equals(hit.name) && target.tags.equals(hit.tags);
+            if (!album && (target.editionAlbum || hit.editionAlbum || target.coverAlbum || hit.coverAlbum)) {
+                // Album titles can be localized. QQ reports whole seconds, rounded down.
+                if (exact && lead && target.editionAlbum == hit.editionAlbum && target.coverAlbum == hit.coverAlbum
+                        && target.duration > 0 && hit.duration > 0 && target.duration / 1000 == hit.duration / 1000) {
+                    result.unconfirmed.add(item);
+                }
+                continue;
             }
-            boolean artistMatch = !targetArtists.isEmpty()
-                    && !Collections.disjoint(targetArtists, artistTokens(candidate));
-            if (requireArtistOverlap && !artistMatch) continue;
-            int priority = (albumMatch ? 4 : 0) + (exactTitle ? 2 : 0) + (artistMatch ? 1 : 0);
-            accepted.add(new Ranked<>(item, tier, priority));
+            boolean oneSidedLanguage = !exact && album && lead && sameTitleExceptLanguage(target, hit);
+            if (!exact && !oneSidedLanguage) {
+                // Either catalog may append a translation. Never erase two different subtitles.
+                if (duration != CLOSE_DURATION_SCORE || target.subtitleBase.isEmpty() == hit.subtitleBase.isEmpty()) continue;
+                boolean targetTranslated = !target.subtitleBase.isEmpty();
+                Song translated = targetTranslated ? target : hit;
+                Song plain = targetTranslated ? hit : target;
+                if (!sameRecordingTitle(translated.subtitleBase, plain.title)) continue;
+                Song qq = reverse ? target : hit;
+                boolean qqTranslated = translated == qq;
+                if (qqTranslated && translated.qqOriginalTitle.isEmpty()) {
+                    int evidence = (lead ? 25 : 0) + (album ? 15 : 0);
+                    if (!reverse && evidence > detailScore) {
+                        result.detail = item;
+                        detailScore = evidence;
+                    }
+                    continue;
+                }
+                if (!lead) continue;
+                boolean confirmedBase = qqTranslated && translated.subtitleBase.equals(qq.qqOriginalTitle);
+                if (qqTranslated && !confirmedBase && !translated.title.equals(translated.qqOriginalTitle)) continue;
+                if ((reverse || !confirmedBase) && (!album || !normalize(target.album).equals(normalize(hit.album)))) continue;
+            }
+            // A renamed singer can be recognized for playback by the album, exact song and timing.
+            // That exception must never authorize a reverse match used to modify the library.
+            if (!lead && (reverse || !exact || !album || duration != CLOSE_DURATION_SCORE || target.hasNamedVersion())) continue;
+            int score = (exact ? 35 : 30) + (lead ? 25 : 0) + duration + (album ? 15 : 0)
+                    + (target.artist.equalsIgnoreCase(hit.artist) && lead ? 5 : 0);
+            boolean inferredLanguage = oneSidedLanguage && !Collections.disjoint(hit.tags, LANGUAGE_TAGS);
+            if (inferredLanguage) {
+                for (String tag : hit.tags) {
+                    if (LANGUAGE_TAGS.contains(tag)) languages.add(tag);
+                }
+            }
+            foundLead |= lead;
+            eligible.add(new Ranked<>(item, score, inferredLanguage, lead));
         }
-
-        accepted.sort((left, right) -> {
-            int byTier = Integer.compare(left.tier, right.tier);
-            return byTier != 0 ? byTier : Integer.compare(right.priority, left.priority);
-        });
-        List<T> ordered = new ArrayList<>(accepted.size());
-        for (Ranked<T> ranked : accepted) ordered.add(ranked.item);
-        return ordered;
+        eligible.sort((a, b) -> Integer.compare(b.score, a.score));
+        for (Ranked<T> match : eligible) {
+            if (foundLead && !match.sameLead) continue;
+            if (languages.size() > 1 && match.inferredLanguage) continue;
+            result.matches.add(match.item);
+        }
+        return result;
     }
 
-    private static final long MIN_DRIFT_DURATION_MS = 60_000;
-    private static final long MAX_DRIFT_MS = 15_000;
+    /** Playback only. Callers merge the full named-version search by catalog ID before testing uniqueness. */
+    static <T> T uniqueVersion(Song target, Collection<T> candidates, Function<T, Song> toSong) {
+        if (!target.hasNamedVersion() || target.duration <= 0) return null;
+        String title = WHITESPACE.matcher(fold(target.title)).replaceAll("");
+        T selected = null;
+        for (T item : candidates) {
+            Song hit = toSong.apply(item);
+            if (!title.equals(WHITESPACE.matcher(fold(hit.title)).replaceAll(""))) continue;
+            if (hit.duration <= 0 || Math.abs(hit.duration - target.duration) > 1000 || target.conflictsWith(hit)) continue;
+            if ((target.editionAlbum || hit.editionAlbum) && !target.release.equals(hit.release)) continue;
+            // A failed same-artist check cannot fall back to the cross-credit rule.
+            if (target.sameLead(hit) || selected != null) return null;
+            selected = item;
+        }
+        return selected;
+    }
 
-    /** 0: within 5s or no expected duration; 1: same-master drift; 2: unknown candidate duration; -1: mismatch. */
-    private static int durationTier(long expected, long actual) {
-        if (expected <= 0) return 0;
-        if (actual <= 0) return 2;
+    /** Short previews cannot substitute even when the source did not report a duration. */
+    private static int durationScore(long expected, long actual) {
+        if (expected <= 0 || actual <= 0) return expected <= 0 && actual == 30_000 ? -1 : 0;
         long gap = Math.abs(expected - actual);
-        if (gap <= UNM_DURATION_MS) return 0;
-        boolean fullLength = expected >= MIN_DRIFT_DURATION_MS && actual >= MIN_DRIFT_DURATION_MS;
-        return fullLength && gap <= Math.min(MAX_DRIFT_MS, expected / 10) ? 1 : -1;
+        if (gap <= UNM_DURATION_MS) return CLOSE_DURATION_SCORE;
+        return Math.min(expected, actual) >= 60_000 && gap <= Math.min(15_000, expected / 10) ? 10 : -1;
     }
 
     static void addCreditTokens(Set<String> tokens, String credit) {
@@ -338,29 +447,18 @@ public final class QQMatch {
         for (String part : ARTIST_SPLIT.split(credit)) addAtomTokens(tokens, part);
     }
 
-    static Set<String> leadArtistTokens(Song song) {
+    private static Set<String> leadArtistTokens(String artist, List<String> aliases, List<ArtistAliases.Member> members) {
         Set<String> tokens = new LinkedHashSet<>();
-        String[] credits = ARTIST_SPLIT.split(song.artist, 2);
+        String[] credits = ARTIST_SPLIT.split(artist, 2);
         addAtomTokens(tokens, credits[0]);
-        if (credits.length == 1 && song.artistMembers.size() <= 1) {
-            for (String alias : song.artistAliases) addAtomTokens(tokens, alias);
+        if (credits.length == 1 && members.size() <= 1) {
+            for (String alias : aliases) addAtomTokens(tokens, alias);
         }
-        if (!song.artistMembers.isEmpty()) {
-            ArtistAliases.Member lead = song.artistMembers.get(0);
+        if (!members.isEmpty()) {
+            ArtistAliases.Member lead = members.get(0);
             if (lead.name.equals(credits[0].trim())) {
                 for (String alias : lead.aliases) addAtomTokens(tokens, alias);
             }
-        }
-        return tokens;
-    }
-
-    private static Set<String> artistTokens(Song song) {
-        Set<String> tokens = new LinkedHashSet<>();
-        addCreditTokens(tokens, song.artist);
-        for (String alias : song.artistAliases) addAtomTokens(tokens, alias);
-        for (ArtistAliases.Member member : song.artistMembers) {
-            addAtomTokens(tokens, member.name);
-            for (String alias : member.aliases) addAtomTokens(tokens, alias);
         }
         return tokens;
     }

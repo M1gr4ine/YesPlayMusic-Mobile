@@ -2,26 +2,45 @@ package dev.yesplaymusic.probe;
 
 import static dev.yesplaymusic.probe.Check.that;
 
+import java.util.Arrays;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+/** Checks that queue snapshots preserve catalog identities and verified playback mappings. */
 final class TrackTest {
     private TrackTest() {}
 
     static void run() throws Exception {
-        Track legacy = Track.fromJson(new JSONObject().put("id", "123456").put("provider", "qq").put("qqMid", "fallbackMid"));
-        that("netease".equals(legacy.provider), "numeric catalog IDs migrate to NetEase");
-        Track viaQq = legacy.withVerifiedQqMid("resolvedMid", "resolvedFile");
-        that("netease".equals(viaQq.provider) && "123456".equals(viaQq.id), "QQ audio keeps the NetEase catalog identity");
-        that("resolvedMid".equals(viaQq.qqMid) && "resolvedFile".equals(viaQq.mediaMid) && viaQq.hasVerifiedQqMid(),
-                "verified QQ audio records song and file MIDs");
-        that(viaQq.withVerifiedQqMid("resolvedMid", "resolvedFile") == viaQq,
-                "repeating the same verified mapping returns this without triggering queue rebuilds");
-        that(!viaQq.toJson(false).has("url"), "public metadata excludes the stream URL");
+        for (String id : new String[]{"123456", "qq:directMid"}) {
+            String provider = id.startsWith("qq:") ? "qq" : "netease";
+            String resolvedMid = id.startsWith("qq:") ? "directMid" : "resolvedMid";
+            for (String savedProvider : new String[]{"qq", "netease", ""}) {
+                JSONObject saved = new JSONObject().put("id", id).put("provider", savedProvider).put("qqMid", "staleMid")
+                        .put("url", "https://audio.example/play").put("artistIds", new JSONArray().put("17"))
+                        .put("artistRefs", new JSONArray().put(new JSONObject().put("id", "7").put("name", "Artist")));
+                Track resolved = Track.fromJson(saved).withVerifiedQqMid(resolvedMid, "resolvedFile");
+                JSONObject published = resolved.toJson(false);
+                Track restored = Track.fromJson(published);
+                String context = id + " saved provider " + savedProvider;
+                that(id.equals(restored.id) && provider.equals(restored.provider), context + " catalog survives mapping and restore");
+                that(resolvedMid.equals(restored.qqMid) && "resolvedFile".equals(restored.mediaMid) && restored.hasVerifiedQqMid(),
+                        context + " restores verified song and file MIDs");
+                that(restored.withVerifiedQqMid(resolvedMid, "resolvedFile") == restored,
+                        context + " repeating the same mapping avoids queue rebuilds");
+                that(restored.artistIds.equals(Arrays.asList("7", "17")), context + " restores refs and legacy IDs");
+                that(resolved.toJson(true).has("url") && !published.has("url"), context + " stream URL stays ephemeral");
+            }
+        }
 
-        Track direct = Track.fromJson(new JSONObject().put("id", "qq:directMid").put("provider", "netease"));
-        that("qq".equals(direct.provider) && "qq".equals(direct.withVerifiedQqMid("directMid", "directFile").provider),
-                "QQ catalog songs stay QQ");
+        for (int refsCount : new int[]{0, 1, 15, 16}) {
+            JSONArray refs = new JSONArray(), extra = new JSONArray();
+            for (int i = 1; i <= refsCount; i++) refs.put(new JSONObject().put("id", String.valueOf(i)));
+            for (int i = 17; i <= 32; i++) extra.put(String.valueOf(i));
+            Track original = Track.fromJson(new JSONObject().put("id", "101").put("artistRefs", refs).put("artistIds", extra));
+            Track roundTrip = Track.fromJson(original.toJson(false));
+            that(original.artistIds.size() == refsCount + 16 && original.artistIds.equals(roundTrip.artistIds),
+                    "queue round trip retains all additional IDs with " + refsCount + " named artists");
+        }
 
         JSONObject metadata = new JSONObject().put("id", "123456").put("qqMid", "songMid")
                 .put("qqMidVersion", 2).put("media_mid", "fileMid").put("albumId", "42")

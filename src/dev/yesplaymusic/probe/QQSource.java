@@ -8,6 +8,8 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,12 +18,17 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.net.URI;
 import java.net.URISyntaxException;
 
 /** Ports the installed desktop player's QQ compatibility route; no external proxy. */
 public final class QQSource {
     private static final int ORIGINAL_VERSION = 0;
+    private static final int LIVE_VERSION = 3;
+    private static final int EXPLICIT_VERSION = 15;
 
     public static final class ResolveException extends Exception {
         public final String code;
@@ -426,6 +433,16 @@ public final class QQSource {
         return file == null ? "" : validMid(file.opt("media_mid"));
     }
 
+    // QQ labels album tracks such as FML (Explicit) as version 15. Title checks still apply.
+    private static boolean originalRecording(JSONObject song) {
+        int version = song.optInt("version", -1);
+        return version == ORIGINAL_VERSION || version == EXPLICIT_VERSION;
+    }
+
+    private static String songTitle(JSONObject song) {
+        return song.optString("title", song.optString("name", ""));
+    }
+
     private static JSONObject toTrack(JSONObject song) throws Exception {
         JSONArray singers = song.optJSONArray("singer");
         StringBuilder artist = new StringBuilder();
@@ -443,7 +460,7 @@ public final class QQSource {
         JSONArray artistMembers = ArtistAliases.membersToJson(ArtistAliases.membersFromArtists(singers));
         JSONObject track = new JSONObject().put("id", "qq:" + mid).put("provider", "qq")
                 .put("qqMid", mid).put("mediaMid", fileMid(song))
-                .put("title", song.optString("title", song.optString("name", "")))
+                .put("title", songTitle(song))
                 .put("artist", artist.toString())
                 .put("artistAliases", ArtistAliases.toJsonArray(ArtistAliases.fromArtists(singers)))
                 .put("album", album == null ? "" : album.optString("name", ""))
@@ -451,7 +468,8 @@ public final class QQSource {
                 .put("duration", song.optLong("interval", 0) * 1000L);
         // QQ also shares name with live editions. Only the original can provide a translation hint.
         String name = song.optString("name", "").trim();
-        if (song.optInt("version", -1) == ORIGINAL_VERSION && !name.isEmpty() && !name.equals(track.getString("title"))) {
+        if (originalRecording(song) && !name.isEmpty()
+                && (!name.equals(track.getString("title")) || QQMatch.hasSubtitle(name))) {
             track.put("qqOriginalTitle", name);
         }
         if (artistMembers.length() > 0) track.put("artistMembers", artistMembers);
@@ -462,17 +480,24 @@ public final class QQSource {
     interface Lookup {
         JSONArray search(String query) throws Exception;
         JSONObject detail(String mid) throws Exception;
+        JSONObject neteaseDetail(String id) throws Exception;
         JSONObject vkey(JSONObject params) throws Exception;
+        void invalidMatch(String mid);
     }
 
     private static final class Candidate {
         final String mid, mediaMid, reason;
         final long duration;
+        final boolean verified;
         Candidate(String mid, String mediaMid, long duration, String reason) {
+            this(mid, mediaMid, duration, reason, true);
+        }
+        Candidate(String mid, String mediaMid, long duration, String reason, boolean verified) {
             this.mid = mid;
             this.mediaMid = mediaMid;
             this.duration = duration;
             this.reason = reason;
+            this.verified = verified;
         }
         Candidate(Track song, String reason) {
             this(song.effectiveQqMid(), song.mediaMid, song.duration, reason);
@@ -481,56 +506,123 @@ public final class QQSource {
 
     private static final int MAX_SEARCH_CANDIDATES = 5;
 
-    private static List<Track> playableHits(QQMatch.Song wanted, JSONArray songs) throws Exception {
-        Map<String, Track> hits = new LinkedHashMap<>();
-        Set<String> lead = QQMatch.leadArtistTokens(wanted);
+    private static boolean versionMatches(QQMatch.Song wanted, JSONObject item) {
+        if (!item.has("version") || originalRecording(item)) return true;
+        if (item.optInt("version") == LIVE_VERSION && !wanted.tags.contains("live")) return false;
+        // The word "Live" in a song name is not a request for a concert recording.
+        return (wanted.hasVersionLabel() || wanted.hasNamedVersion())
+                && QQMatch.sameRecordingTitle(wanted.title, songTitle(item));
+    }
+
+    private static void searchHits(QQMatch.Song wanted, Lookup api, String query,
+                                   Map<String, Track> hits, Set<String> rejected) throws Exception {
+        checkCancelled();
+        JSONArray songs = api.search(query);
+        checkCancelled();
         int playable = 0;
-        for (int i = 0; i < songs.length() && playable < MAX_SEARCH_CANDIDATES; i++) {
+        int limit = wanted.hasNamedVersion() ? songs.length() : MAX_SEARCH_CANDIDATES;
+        for (int i = 0; i < songs.length() && playable < limit; i++) {
             JSONObject item = songs.optJSONObject(i);
             if (item == null) continue;
-            String mid = songMid(item);
-            if (!mid.isEmpty() && !fileMid(item).isEmpty()) {
+            if (!songMid(item).isEmpty() && !fileMid(item).isEmpty()) {
                 playable++;
-                hits.put(mid, Track.fromJson(toTrack(item)));
+                addHit(wanted, item, false, hits, rejected);
             }
-            // QQ folds releases into grp even when the parent has no file. They do not
-            // consume the top-level search window and must supply their own identities.
-            if (wanted.duration <= 0 || lead.isEmpty()) continue;
+            // A folded release supplies its own recording, even when the parent has no file.
             JSONArray group = item.optJSONArray("grp");
             for (int j = 0; group != null && j < group.length(); j++) {
                 JSONObject child = group.optJSONObject(j);
-                String childMid = songMid(child);
-                if (childMid.isEmpty() || fileMid(child).isEmpty() || hits.containsKey(childMid)) continue;
-                if (child.optInt("version", -1) != ORIGINAL_VERSION) continue;
-                Track track = Track.fromJson(toTrack(child));
-                if (track.duration > 0 && !Collections.disjoint(lead, QQMatch.leadArtistTokens(QQMatch.Song.of(track)))) {
-                    hits.put(childMid, track);
+                if (!songMid(child).isEmpty() && !fileMid(child).isEmpty()) {
+                    addHit(wanted, child, true, hits, rejected);
                 }
             }
         }
-        return new ArrayList<>(hits.values());
     }
 
-    private static List<Candidate> searchCandidates(Track target, Lookup api) throws Exception {
-        QQMatch.Song wanted = QQMatch.Song.of(target);
-        String primary = QQMatch.keyword(target.title, target.artist);
-        List<Track> selected = selectSearch(wanted, api, primary);
-        if (selected.isEmpty()) {
-            String fallback = QQMatch.fallbackKeyword(target.title, target.artist);
-            if (!fallback.isEmpty() && !fallback.equals(primary)) {
-                selected = selectSearch(wanted, api, fallback);
+    private static void addHit(QQMatch.Song wanted, JSONObject item, boolean grouped,
+                               Map<String, Track> hits, Set<String> rejected) throws Exception {
+        String mid = songMid(item);
+        if (rejected.contains(mid)) return;
+        Track existing = hits.get(mid);
+        boolean conflict = existing != null && (!existing.mediaMid.equals(fileMid(item))
+                || !QQMatch.versionTags(existing.title).equals(QQMatch.versionTags(songTitle(item))));
+        if (conflict || !versionMatches(wanted, item)) {
+            hits.remove(mid);
+            rejected.add(mid);
+            return;
+        }
+        if (existing != null) return;
+        Track track = Track.fromJson(toTrack(item));
+        if (grouped && (!item.has("version") || wanted.duration <= 0 || track.duration <= 0
+                || (!wanted.hasNamedVersion() && !wanted.sameLead(QQMatch.Song.of(track))))) return;
+        hits.put(mid, track);
+    }
+
+    /** Compare the album dates, since the track's own publication date can predate this release. */
+    static Track confirmRelease(String netId, QQMatch.Song net, JSONObject netDetail,
+                                Track qq, JSONObject qqDetail) throws Exception {
+        if (netDetail == null || !netId.equals(netDetail.optString("id"))
+                || !qq.effectiveQqMid().equals(songMid(qqDetail)) || !versionMatches(net, qqDetail)) return null;
+        JSONObject album = netDetail.optJSONObject("album");
+        JSONObject qqAlbum = qqDetail.optJSONObject("album");
+        int number = netDetail.optInt("no");
+        if (album == null || qqAlbum == null || number <= 0 || number != qqDetail.optInt("index_album")) return null;
+        long published = album.optLong("publishTime");
+        if (published <= 0 || !Instant.ofEpochMilli(published).atZone(ZoneId.of("Asia/Shanghai")).toLocalDate()
+                .toString().equals(qqAlbum.optString("time_public"))) return null;
+        Track detail = Track.fromJson(toTrack(qqDetail));
+        QQMatch.Song left = MusicApi.neteaseSong(netDetail, "artists", "album", "duration");
+        QQMatch.Song right = QQMatch.Song.of(detail);
+        return net.matchesDetail(left) && QQMatch.Song.of(qq).matchesDetail(right)
+                && left.sameLead(right) && !left.conflictsWith(right) ? detail : null;
+    }
+
+    private static List<Candidate> searchCandidates(Track track, Lookup api, Set<String> rejected,
+                                                    boolean allowUnique) throws Exception {
+        QQMatch.Song wanted = QQMatch.Song.of(track);
+        Map<String, Track> hits = new LinkedHashMap<>();
+        String primary = QQMatch.keyword(wanted.title, wanted.artist);
+        searchHits(wanted, api, primary, hits, rejected);
+        QQMatch.Selection<Track> choice = QQMatch.rank(wanted, new ArrayList<>(hits.values()), QQMatch.Song::of, false);
+        if (choice.matches.isEmpty()) {
+            // A provider may index a named mix under the uploader rather than the requested artist.
+            String fallback = wanted.hasNamedVersion() ? wanted.title : QQMatch.fallbackKeyword(wanted.title, wanted.artist);
+            if (!fallback.equals(primary)) {
+                searchHits(wanted, api, fallback, hits, rejected);
+                choice = QQMatch.rank(wanted, new ArrayList<>(hits.values()), QQMatch.Song::of, false);
             }
         }
-        List<Candidate> candidates = new ArrayList<>(selected.size());
-        for (Track song : selected) candidates.add(new Candidate(song, "qq_search"));
+        Track release = choice.releaseToCheck();
+        if (release != null) {
+            JSONObject qq = api.detail(release.effectiveQqMid());
+            checkCancelled();
+            Track confirmed = confirmRelease(track.id, wanted, api.neteaseDetail(track.id), release, qq);
+            if (confirmed != null && !confirmed.mediaMid.isEmpty()) {
+                return Collections.singletonList(new Candidate(confirmed, "matched_release"));
+            }
+        }
+        if (choice.matches.isEmpty() && allowUnique && wanted.hasNamedVersion()) {
+            Track only = QQMatch.uniqueVersion(wanted, hits.values(), QQMatch.Song::of);
+            if (only != null) return Collections.singletonList(new Candidate(only.effectiveQqMid(),
+                    only.mediaMid, only.duration, "unique_version", false));
+        }
+        if (choice.matches.isEmpty() && choice.detail != null) {
+            String mid = choice.detail.effectiveQqMid();
+            checkCancelled();
+            JSONObject detail = api.detail(mid);
+            checkCancelled();
+            if (mid.equals(songMid(detail)) && !fileMid(detail).isEmpty() && originalRecording(detail)) {
+                Track song = Track.fromJson(toTrack(detail));
+                QQMatch.Song candidate = QQMatch.Song.of(song);
+                if (wanted.sameLead(candidate) && candidate.duration > 0
+                        && Math.abs(wanted.duration - candidate.duration) <= QQMatch.UNM_DURATION_MS) {
+                    choice = QQMatch.rank(wanted, Collections.singletonList(song), t -> candidate, false);
+                }
+            }
+        }
+        List<Candidate> candidates = new ArrayList<>(choice.matches.size());
+        for (Track song : choice.matches) candidates.add(new Candidate(song, "qq_search"));
         return candidates;
-    }
-
-    private static List<Track> selectSearch(QQMatch.Song wanted, Lookup api, String query) throws Exception {
-        checkCancelled();
-        JSONArray results = api.search(query);
-        checkCancelled();
-        return QQMatch.select(wanted, playableHits(wanted, results), QQMatch.Song::of, false);
     }
 
     private static void checkCancelled() throws InterruptedException {
@@ -538,6 +630,7 @@ public final class QQSource {
     }
 
     private static final int MAX_PLAYBACK_CANDIDATES = 3;
+    private static final Pattern QQ_FILE_PATH = Pattern.compile("/(?:F000|M800|M500|C400)([A-Za-z0-9]+)\\.(?:flac|mp3|m4a)$");
     private enum Quality {
         FLAC("F000", ".flac", "FLAC", "flac", 0L),
         MP3_320("M800", ".mp3", "320k", "mp3", 320_000L),
@@ -664,8 +757,10 @@ public final class QQSource {
                         URI resolved = new URI(base).resolve(new URI(((String) raw).trim()));
                         String path = resolved.getRawPath();
                         if (resolved.getRawFragment() != null || path == null || path.length() <= 1) continue;
-                        // filename echoes the request. Only label a grant lossless if its path matches too.
                         if (quality == Quality.FLAC && !path.endsWith("/" + expected)) continue;
+                        // A named file in the grant must agree with the recording authorized by the row.
+                        Matcher file = QQ_FILE_PATH.matcher(path);
+                        if (file.find() && !song.mediaMid.equals(file.group(1))) continue;
                         url = StreamHosts.normalizeStreamUrl(resolved.toString(), "qq");
                     } catch (URISyntaxException e) { continue; }
                     if (url.isEmpty()) continue;
@@ -675,7 +770,7 @@ public final class QQSource {
                             .put("qqMid", song.mid).put("mediaMid", song.mediaMid)
                             .put("quality", quality.label).put("duration", song.duration)
                             .put("type", quality.codec).put("br", quality.bitrate)
-                            .put("trial", false).put("verified", true).put("matchReason", song.reason)
+                            .put("trial", false).put("verified", song.verified).put("matchReason", song.reason)
                             .put("host", StreamHosts.hostOf(url));
                     found.put(url, attempt);
                 }
@@ -688,42 +783,54 @@ public final class QQSource {
             throw new ResolveException("stream_unavailable", "vkey_identity_mismatch");
         throw denial(0, loggedIn);
     }
-    private static Candidate savedCandidate(Track track, Lookup api) throws Exception {
+    private static Candidate savedCandidate(Track track, Lookup api, Set<String> rejected) throws Exception {
         String mid = validMid(track.effectiveQqMid());
         if (mid.isEmpty()) return null;
         boolean nativeQq = track.id.startsWith("qq:");
-        boolean verified = track.hasVerifiedQqMid();
-        JSONObject detail = null;
+        JSONObject detail;
         checkCancelled();
         try {
             detail = api.detail(mid);
         } catch (ResolveException unavailable) {
-            // A native catalogue identity or a previously verified mapping can use its saved file.
+            if (!nativeQq) throw unavailable;
+            // The native song ID is authoritative even if the catalogue detail is unavailable.
+            detail = null;
         }
         checkCancelled();
-        if (!mid.equals(songMid(detail))) detail = null;
-        if (!nativeQq && !verified) {
-            if (detail == null || fileMid(detail).isEmpty()) return null;
-            Track candidate = Track.fromJson(toTrack(detail));
-            return candidate != null
-                    && !QQMatch.select(QQMatch.Song.of(track), Collections.singletonList(candidate),
-                            QQMatch.Song::of, false).isEmpty()
-                    ? new Candidate(candidate, "legacy_reverified") : null;
+        if (nativeQq) {
+            if (!mid.equals(songMid(detail))) detail = null;
+            String file = fileMid(detail);
+            if (file.isEmpty()) file = validMid(track.mediaMid);
+            if (file.isEmpty()) file = mid;
+            long duration = detail == null ? 0 : detail.optLong("interval") * 1000L;
+            return new Candidate(mid, file, duration > 0 ? duration : track.duration, "catalog_id");
         }
-        String file = fileMid(detail);
-        if (file.isEmpty()) file = validMid(track.mediaMid);
-        if (file.isEmpty()) file = mid;
-        long duration = detail == null ? 0 : detail.optLong("interval") * 1000L;
-        return new Candidate(mid, file, duration > 0 ? duration : track.duration,
-                nativeQq ? "catalog_id" : "verified_cache");
+        if (detail == null) return null;
+        QQMatch.Song wanted = QQMatch.Song.of(track);
+        if (mid.equals(songMid(detail)) && versionMatches(wanted, detail)) {
+            if (fileMid(detail).isEmpty()) return null;
+            Track candidate = Track.fromJson(toTrack(detail));
+            QQMatch.Selection<Track> choice = QQMatch.rank(wanted, Collections.singletonList(candidate), QQMatch.Song::of, false);
+            if (choice.releaseToCheck() != null) {
+                if (!track.hasVerifiedQqMid()) return null;
+                if (confirmRelease(track.id, wanted, api.neteaseDetail(track.id), candidate, detail) != null) {
+                    return new Candidate(candidate, "verified_cache");
+                }
+            } else if (!choice.matches.isEmpty()) {
+                return new Candidate(candidate, track.hasVerifiedQqMid() ? "verified_cache" : "legacy_reverified");
+            }
+        }
+        rejected.add(mid);
+        api.invalidMatch(mid);
+        return null;
     }
 
     static List<JSONObject> lookupAttempts(Track track, Lookup api, String uin) throws Exception {
-        if (track == null) throw new ResolveException("match_not_found", "missing_track");
         // A ten-digit decimal device identifier, encoded as a JSON string.
         String guid = Long.toString(ThreadLocalRandom.current()
                 .nextLong(1_000_000_000L, 10_000_000_000L));
-        Candidate previous = savedCandidate(track, api);
+        Set<String> rejected = new LinkedHashSet<>();
+        Candidate previous = savedCandidate(track, api, rejected);
         ResolveException failure = null;
         if (previous != null) {
             try {
@@ -739,7 +846,7 @@ public final class QQSource {
         if (track.title.isEmpty()) throw new ResolveException("match_not_found", "missing_title");
         List<Candidate> matches;
         try {
-            matches = searchCandidates(track, api);
+            matches = searchCandidates(track, api, rejected, previous == null && rejected.isEmpty());
         } catch (ResolveException searchFailure) {
             throw prefer(failure, searchFailure);
         }
@@ -748,8 +855,7 @@ public final class QQSource {
             if (previous != null && previous.mid.equals(match.mid) && previous.mediaMid.equals(match.mediaMid)) continue;
             if (tried++ >= MAX_PLAYBACK_CANDIDATES) break;
             try {
-                List<JSONObject> granted = streams(match, uin, guid, api);
-                if (!granted.isEmpty()) return granted;
+                return streams(match, uin, guid, api);
             } catch (ResolveException denied) {
                 failure = prefer(failure, denied);
             }
@@ -758,7 +864,16 @@ public final class QQSource {
         throw new ResolveException("match_not_found", "no_verified_recording");
     }
 
-    public List<JSONObject> resolveAttempts(JSONObject input) throws Exception {
+    JSONObject songDetail(String mid) throws Exception {
+        return songDetail(mid, freshCookie());
+    }
+
+    private static JSONObject songDetail(String mid, String cookie) throws Exception {
+        return request("music.pf_song_detail_svr", "get_song_detail",
+                new JSONObject().put("song_mid", mid), cookie).optJSONObject("track_info");
+    }
+
+    List<JSONObject> resolveAttempts(Track track, Consumer<String> onInvalidMatch) throws Exception {
         checkCancelled();
         String cookie = freshCookie();
         AuthSnapshot authSnapshot = snapshotAuth(cookie);
@@ -768,15 +883,18 @@ public final class QQSource {
                 return searchRaw(query, 1, 10, cookie);
             }
             public JSONObject detail(String mid) throws Exception {
-                return request("music.pf_song_detail_svr", "get_song_detail",
-                        new JSONObject().put("song_mid", mid), cookie).optJSONObject("track_info");
+                return songDetail(mid, cookie);
+            }
+            public JSONObject neteaseDetail(String id) throws Exception {
+                return MusicApi.get(appContext).neteaseDetail(id);
             }
             public JSONObject vkey(JSONObject params) throws Exception {
                 return request("vkey.GetVkeyServer", "CgiGetVkey", params, cookie);
             }
+            public void invalidMatch(String mid) { onInvalidMatch.accept(mid); }
         };
         try {
-            List<JSONObject> granted = lookupAttempts(Track.fromJson(input), api, auth.loggedIn ? auth.uin : "0");
+            List<JSONObject> granted = lookupAttempts(track, api, auth.loggedIn ? auth.uin : "0");
             checkCancelled();
             if (!currentSession(authSnapshot)) throw new ResolveException("stream_unavailable", "session_changed");
             // A public file can also be granted to a guest. Only an authenticated account response proves login.

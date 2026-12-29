@@ -9,14 +9,18 @@ const vm = require('node:vm');
 
 const appLines = fs.readFileSync(path.join(__dirname, '../../../assets/app.js'), 'utf8').split(/\r?\n/);
 
-// app.js is one IIFE: every top-level function starts at a two-space indent and closes with "  }".
+// Index the IIFE once. Top-level declarations and their closing braces are indented two spaces.
+const functions = new Map();
+for (const [start, line] of appLines.entries()) {
+  const match = /^  (?:async )?function (\w+)\(/.exec(line);
+  if (!match) continue;
+  const end = line.endsWith('}') ? start : appLines.indexOf('  }', start);
+  functions.set(match[1], appLines.slice(start, end + 1).join('\n'));
+}
+
 function extractFunction(name) {
-  const start = appLines.findIndex(line => new RegExp(`^  (async )?function ${name}\\(`).test(line));
-  if (start < 0) throw new Error(`assets/app.js has no top-level function ${name}`);
-  const first = appLines[start];
-  if (first.split('{').length === first.split('}').length) return first;
-  const end = appLines.indexOf('  }', start);
-  return appLines.slice(start, end + 1).join('\n');
+  if (!functions.has(name)) throw new Error(`assets/app.js has no top-level function ${name}`);
+  return functions.get(name);
 }
 
 // The landscape standby page is closed unless a test supplies its own hooks.

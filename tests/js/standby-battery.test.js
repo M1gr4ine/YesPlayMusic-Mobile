@@ -57,14 +57,25 @@ test('entering landscape reads actual battery and native events refresh percenta
   assert.match(page.node('standby-battery').attributes['aria-label'], /86%/);
 });
 
-test('zero is a valid battery reading, while invalid or missing readings remain unknown', () => {
+test('every native battery percentage, including zero, displays without coercing unknown values', () => {
   const page = createStandby();
   page.native({ level: 0, charging: false });
   page.standby.setActive(true);
   assert.equal(page.node('standby-battery-percent').textContent, '0%');
-  for (const level of [null, undefined, -1, 101, 'unknown']) {
-    page.listeners.get('native-battery')({ detail: { level, charging: false } });
+  const onBattery = page.listeners.get('native-battery');
+  const battery = page.node('standby-battery');
+  for (let level = 0; level <= 100; level++) {
+    for (const charging of [false, true]) {
+      onBattery({ detail: { level, charging } });
+      assert.equal(page.node('standby-battery-percent').textContent, `${level}%`);
+      assert.equal(battery.classList.contains('is-charging'), charging);
+      assert.equal(battery.classList.contains('is-low'), !charging && level <= 20);
+    }
+  }
+  for (const level of [null, undefined, -1, 101, '50', 'unknown']) {
+    onBattery({ detail: { level, charging: false } });
     assert.equal(page.node('standby-battery-percent').textContent, '--%');
+    assert.equal(battery.classList.contains('is-low'), false);
   }
 });
 

@@ -36,7 +36,6 @@
     playlistOriginScrollTop: 0,
     playlistKind: '',
     detailStack: [],
-    tabScrollTop: { listen: 0, library: 0, search: 0 },
     searchQuery: '',
     searchProvider: 'netease',
     searchType: 'songs',
@@ -68,8 +67,6 @@
 
   const pending = new Map();
   let requestSequence = 0;
-  let lastQueueSignature = '';
-  let lastQueueIndex = null;
   let lastTrackSignature = '';
   let lastAvatarSignature = '';
   let lyricsSession = {
@@ -112,8 +109,7 @@
   let lastNonKeyboardViewport = null;
   let playlistEditorVisibilityFramePending = false;
   let mediaQueueCache = { version: undefined, queue: [] };
-  let queueSignatureSource = null;
-  let queueSignatureValue = '';
+  const queueWindows = new WeakMap();
   const QUEUE_ROW_HEIGHT = 61;
   const QUEUE_WINDOW_OVERSCAN = 8;
   const MINI_TRACK_DRAG_FACTOR = 0.22;
@@ -200,7 +196,7 @@
   function cancelSpring(element) {
     const animation = springAnimations.get(element);
     if (!animation) return motionPosition(element);
-    if (animation.kind === 'waapi') {
+    if (animation.player) {
       const rendered = motionPosition(element);
       const currentTime = animation.player.currentTime;
       const elapsed = currentTime !== null && Number.isFinite(Number(currentTime))
@@ -222,52 +218,42 @@
     return position;
   }
 
-  function rafSpringTo(element, targetX, targetY, velocityX, velocityY, onRest) {
-    const current = cancelSpring(element);
-    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduceMotion) {
-      setMotionPosition(element, targetX, targetY);
-      if (onRest) onRest();
-      return;
-    }
-    const animation = {
-      kind: 'js',
-      targetX, targetY, startX: current.x, startY: current.y,
-      startVx: Number(velocityX) || 0, startVy: Number(velocityY) || 0,
-      startedAt: performance.now(), omega: 22, frame: 0, onRest
-    };
-    const tick = now => {
-      if (springAnimations.get(element) !== animation) return;
-      const position = springSample(animation, now);
-      setMotionPosition(element, position.x, position.y);
-      if (Math.abs(position.x - targetX) < 0.45 && Math.abs(position.y - targetY) < 0.45 && Math.abs(position.vx) < 7 && Math.abs(position.vy) < 7) {
-        springAnimations.delete(element);
-        setMotionPosition(element, targetX, targetY);
-        if (animation.onRest) animation.onRest();
-        return;
-      }
-      animation.frame = requestAnimationFrame(tick);
-    };
-    springAnimations.set(element, animation);
-    animation.frame = requestAnimationFrame(tick);
-  }
-
-  // Springs are sampled into a Web Animation so the compositor keeps them smooth even while
-  // the main thread is busy; rafSpringTo is the fallback when animate() is unavailable.
   function springTo(element, targetX, targetY, velocityX, velocityY, onRest) {
     const current = cancelSpring(element);
     const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduceMotion) {
+    if (reduceMotion || (current.x === targetX && current.y === targetY && !velocityX && !velocityY)) {
       setMotionPosition(element, targetX, targetY);
       if (onRest) onRest();
       return;
     }
     const startedAt = performance.now();
     const animation = {
-      kind: 'waapi', targetX, targetY, startX: current.x, startY: current.y,
+      targetX, targetY, startX: current.x, startY: current.y,
       startVx: Number(velocityX) || 0, startVy: Number(velocityY) || 0,
-      startedAt, omega: 22, onRest
+      startedAt, omega: 22
     };
+    const atRest = p => Math.abs(p.x - targetX) < 0.45 && Math.abs(p.y - targetY) < 0.45
+      && Math.abs(p.vx) < 7 && Math.abs(p.vy) < 7;
+    const finish = () => {
+      if (springAnimations.get(element) !== animation) return;
+      springAnimations.delete(element);
+      setMotionPosition(element, targetX, targetY);
+      animation.player?.cancel();
+      if (onRest) onRest();
+    };
+    const tick = now => {
+      if (springAnimations.get(element) !== animation) return;
+      const position = springSample(animation, now);
+      if (atRest(position)) return finish();
+      setMotionPosition(element, position.x, position.y);
+      animation.frame = requestAnimationFrame(tick);
+    };
+    springAnimations.set(element, animation);
+    if (typeof element.animate !== 'function') {
+      animation.frame = requestAnimationFrame(tick);
+      return;
+    }
+    // Sample the same spring for compositor playback and the WebView RAF fallback.
     const frameMs = 1000 / 120;
     const maxFrames = 72;
     const keyframes = [{ transform: `translate3d(${current.x}px,${current.y}px,0)` }];
@@ -276,39 +262,24 @@
     for (let frame = 1; frame <= maxFrames; frame += 1) {
       const time = frame * frameMs;
       const position = springSample(animation, startedAt + time);
-      const atRest = Math.abs(position.x - targetX) < 0.45 && Math.abs(position.y - targetY) < 0.45
-        && Math.abs(position.vx) < 7 && Math.abs(position.vy) < 7;
-      keyframes.push({ transform: atRest
+      settled = atRest(position);
+      keyframes.push({ transform: settled
         ? `translate3d(${targetX}px,${targetY}px,0)`
         : `translate3d(${position.x}px,${position.y}px,0)` });
-      if (atRest) {
+      if (settled) {
         duration = time;
-        settled = true;
         break;
       }
     }
     if (!settled) keyframes[keyframes.length - 1] = { transform: `translate3d(${targetX}px,${targetY}px,0)` };
-    if (typeof element.animate !== 'function') {
-      rafSpringTo(element, targetX, targetY, velocityX, velocityY, onRest);
-      return;
-    }
-    let player;
     try {
-      player = element.animate(keyframes, { duration, easing: 'linear', fill: 'forwards' });
+      animation.player = element.animate(keyframes, { duration, easing: 'linear', fill: 'forwards' });
     } catch (_) {
-      rafSpringTo(element, targetX, targetY, velocityX, velocityY, onRest);
+      animation.frame = requestAnimationFrame(tick);
       return;
     }
-    animation.player = player;
-    springAnimations.set(element, animation);
-    player.onfinish = () => {
-      if (springAnimations.get(element) !== animation) return;
-      springAnimations.delete(element);
-      setMotionPosition(element, targetX, targetY);
-      player.cancel();
-      if (animation.onRest) animation.onRest();
-    };
-    player.oncancel = () => {
+    animation.player.onfinish = finish;
+    animation.player.oncancel = () => {
       if (springAnimations.get(element) === animation) springAnimations.delete(element);
     };
   }
@@ -655,7 +626,7 @@
     const loaded = Number(playlist.loadedTrackCount ?? tracks.length);
     const truncated = playlist.tracksTruncated === undefined ? playlist.truncated : playlist.tracksTruncated;
     const loadError = String(playlist.tracksLoadError || playlist.loadError || '').trim();
-    return playlist.tracksComplete !== false && !truncated && !loadError
+    return tracks.length <= 500 && playlist.tracksComplete !== false && !truncated && !loadError
       && Number.isFinite(rawCount) && Number.isFinite(total) && Number.isFinite(loaded)
       && rawCount === tracks.length && loaded === tracks.length && total === tracks.length
       && tracks.every(track => track && /^[1-9]\d{0,23}$/.test(String(track.id || '')));
@@ -798,8 +769,10 @@
     if (state.media.track) loadFavoriteStatus(state.media.track);
     renderSettingsAccount();
     if (!previouslyLoggedIn && state.account) { state.homeLoaded = false; state.libraryLoaded = false; }
+    if (nextAccountKey !== previousAccountKey) resetTabPosition();
+    refreshTabPages();
     if (state.tab === 'library') {
-      renderTab();
+      if (state.playlist) renderTab();
       if (state.account && !state.libraryLoaded && !state.libraryLoading) loadLibrary();
     }
     if (state.tab === 'listen' && !state.homeLoaded && !state.homeLoading) loadHome();
@@ -827,7 +800,10 @@
 
   function saveSettings(patch) {
     state.settings = Object.assign({}, state.settings, patch);
-    if (patch.sourcePreference) state.searchProvider = patch.sourcePreference === 'qq' ? 'qq' : 'netease';
+    if (patch.sourcePreference) {
+      state.searchProvider = patch.sourcePreference === 'qq' ? 'qq' : 'netease';
+      refreshTabPages();
+    }
     applyTheme();
     renderSettingsAccount();
     if (patch.sourcePreference && state.media.track) updateSourceLabels();
@@ -844,7 +820,7 @@
     document.documentElement.dataset.ui = uiStyle;
     if (changed && $('#player-sheet')) {
       arrangePlayer();
-      if ($('#tab-content').dataset.page === 'listen') renderTab();
+      refreshTabPages();
     }
     if (state.fullPlayer && state.media.track) updateSeekWave(state.media.track.id);
     $$('.theme-picker button[data-theme-choice]').forEach(button => {
@@ -1035,7 +1011,9 @@
     } finally {
       state.authMutation = '';
       renderSettingsAccount();
-      if (provider === 'netease' || state.playlistEditor) renderTab();
+      if (provider === 'netease') resetTabPosition();
+      refreshTabPages();
+      if (state.playlistEditor || state.playlist) renderTab();
       await refreshAuth();
     }
   }
@@ -1293,13 +1271,14 @@
 
   function renderLibrary(root) {
     const recent = section('最近播放', '', '已播歌曲', () => openRecentHistory());
-    if (state.recentHistoryLoading && !state.recentHistory.length) {
+    if (state.recentHistoryLoading && !state.recentHistoryLoaded && !state.recentHistory.length) {
       recent.wrap.append(loadingState('正在读取本机播放记录…'));
     } else if (state.recentHistoryError && !state.recentHistory.length) {
       recent.wrap.append(emptyState('播放记录暂时无法读取', '稍后再试一次。', '重新加载', () => loadRecentHistory(true, 20)));
     } else if (state.recentHistory.length) {
       const rail = element('div', 'recent-track-rail');
-      state.recentHistory.slice(0, 12).forEach((track, index) => {
+      const history = state.recentHistory;
+      history.slice(0, 12).forEach((track, index) => {
         const card = element('button', 'recent-track-card');
         card.type = 'button';
         card.setAttribute('aria-label', `播放 ${track.title}，${track.artist}`);
@@ -1307,7 +1286,7 @@
         const copy = element('span', 'recent-track-copy');
         copy.append(element('strong', '', track.title), element('span', '', track.artist || track.album || ''));
         card.append(copy);
-        card.addEventListener('click', () => playTracks(state.recentHistory, index));
+        card.addEventListener('click', () => playTracks(history, index));
         rail.append(card);
       });
       recent.wrap.append(rail);
@@ -1375,7 +1354,7 @@
 
     const types = state.searchProvider === 'qq' ? [['songs','歌曲']] : [['songs','歌曲'],['playlists','歌单'],['albums','专辑'],['artists','艺人']];
     const searchType = types.some(([value]) => value === state.searchType) ? state.searchType : 'songs';
-    if (root.id === 'tab-content') state.searchType = searchType;
+    state.searchType = searchType;
     const tabRow = element('div', 'search-tabs');
     types.forEach(([value,label]) => {
       const button = element('button', `search-tab${searchType === value ? ' is-selected' : ''}`, label); button.type = 'button';
@@ -1454,7 +1433,7 @@
     if (!current) return false;
     if (current.mode === 'metadata') return current.name !== String(state.playlist && state.playlist.name || '')
       || current.description !== String(state.playlist && state.playlist.description || '');
-    if (current.mode === 'removal') return current.selectedIndices.length > 0;
+    if (current.mode === 'removal') return current.selectedIndices.size > 0;
     if (current.mode === 'reorder') return current.draftTracks.some((row, index) => row.sourceIndex !== index);
     return false;
   }
@@ -1467,7 +1446,7 @@
       detailGeneration: state.playlistRequestGeneration,
       accountSessionGeneration: Number(state.accountSessionGeneration || 0),
       name: String(state.playlist.name || ''), description: String(state.playlist.description || ''),
-      selectedIndices: [], pendingRemovalReview: false,
+      selectedIndices: new Set(), pendingRemovalReview: false,
       draftTracks: mode === 'reorder' ? state.playlist.tracks.map((track, sourceIndex) => ({ track, sourceIndex })) : [],
       saving: '', confirmingDiscard: false, pendingAction: null, error: ''
     };
@@ -1475,47 +1454,10 @@
     return true;
   }
 
-  function openPlaylistMetadataEditor() { return beginPlaylistEditor('metadata'); }
-  function openPlaylistRemovalEditor() { return beginPlaylistEditor('removal'); }
-  function openPlaylistReorderEditor() { return beginPlaylistEditor('reorder'); }
-
-  function updatePlaylistMetadataDraft(field, value) {
-    const editor = state.playlistEditor;
-    if (!playlistEditorCurrent(editor) || editor.mode !== 'metadata' || editor.saving) return;
-    if (field === 'name') editor.name = String(value == null ? '' : value);
-    if (field === 'description') editor.description = String(value == null ? '' : value);
-  }
-
-  function selectPlaylistTrack(index, selected) {
-    const editor = state.playlistEditor;
-    const rowIndex = Number(index);
-    if (!playlistEditorCurrent(editor) || editor.mode !== 'removal' || editor.saving
-      || !Number.isInteger(rowIndex) || rowIndex < 0 || rowIndex >= state.playlist.tracks.length) return;
-    const indices = new Set(editor.selectedIndices);
-    if (selected) indices.add(rowIndex); else indices.delete(rowIndex);
-    editor.selectedIndices = Array.from(indices).sort((a, b) => a - b);
-    editor.pendingRemovalReview = false;
-    editor.error = '';
-    renderTab();
-  }
-
   function reviewPlaylistRemoval() {
     const editor = state.playlistEditor;
-    if (!playlistEditorCurrent(editor) || editor.mode !== 'removal' || editor.saving || !editor.selectedIndices.length) return;
+    if (!playlistEditorCurrent(editor) || editor.mode !== 'removal' || editor.saving || !editor.selectedIndices.size) return;
     editor.pendingRemovalReview = true;
-    editor.error = '';
-    renderTab();
-  }
-
-  function movePlaylistTrack(index, delta) {
-    const editor = state.playlistEditor;
-    if (!playlistEditorCurrent(editor) || editor.mode !== 'reorder' || editor.saving || !playlistTracksComplete(state.playlist)) return;
-    const from = Number(index); const to = from + Number(delta);
-    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || to >= editor.draftTracks.length) return;
-    const rows = editor.draftTracks.slice();
-    const [row] = rows.splice(from, 1);
-    rows.splice(to, 0, row);
-    editor.draftTracks = rows;
     editor.error = '';
     renderTab();
   }
@@ -1559,7 +1501,7 @@
         if (nameVerified) {
           state.playlist.name = String(editor.name || '').trim();
           const cached = Array.isArray(state.library) && state.library.find(item => String(item.id) === editor.pid);
-          if (cached) cached.name = state.playlist.name;
+          if (cached) { cached.name = state.playlist.name; state.library = state.library.slice(); }
         }
         if (descriptionVerified) state.playlist.description = String(editor.description || '').trim();
         if (nameVerified) state.libraryLoaded = false;
@@ -1592,7 +1534,7 @@
       finishPlaylistEditorMutation(editor, response, 'updated', '歌单信息已保存', '保存歌单信息失败，请重试', () => {
         state.playlist.name = name; state.playlist.description = description;
         const cached = Array.isArray(state.library) && state.library.find(item => String(item.id) === editor.pid);
-        if (cached) cached.name = name;
+        if (cached) { cached.name = name; state.library = state.library.slice(); }
       });
     } catch (error) {
       handlePlaylistEditorMutationError(editor, error, '保存歌单信息失败，请重试');
@@ -1602,20 +1544,18 @@
   async function savePlaylistRemoval() {
     const editor = state.playlistEditor;
     if (!playlistEditorCurrent(editor) || editor.mode !== 'removal' || editor.saving || !editor.pendingRemovalReview) return;
-    const selected = Array.from(new Set(editor.selectedIndices.map(Number)))
-      .filter(index => Number.isInteger(index) && index >= 0 && index < state.playlist.tracks.length).sort((a, b) => a - b);
-    const ids = selected.map(index => String(state.playlist.tracks[index].id));
+    const selected = editor.selectedIndices;
+    const ids = state.playlist.tracks.filter((_, i) => selected.has(i)).map(track => String(track.id));
     if (!ids.length || ids.some(id => !/^[1-9]\d{0,23}$/.test(id))) return;
     editor.saving = 'removal'; editor.error = ''; renderTab();
     try {
       const response = await request('playlistRemoveTracks', { pid: editor.pid, ids }, 90000);
-      finishPlaylistEditorMutation(editor, response, 'removed', `已从歌单移除 ${selected.length} 首歌曲`, '移除歌曲失败，请重试', () => {
-        const removed = new Set(selected);
-        state.playlist.tracks = state.playlist.tracks.filter((_, index) => !removed.has(index));
-        state.playlist.total = Math.max(0, Number(state.playlist.total || 0) - selected.length);
+      finishPlaylistEditorMutation(editor, response, 'removed', `已从歌单移除 ${ids.length} 首歌曲`, '移除歌曲失败，请重试', () => {
+        state.playlist.tracks = state.playlist.tracks.filter((_, index) => !selected.has(index));
+        state.playlist.total = Math.max(0, Number(state.playlist.total || 0) - ids.length);
         state.playlist.totalTrackCount = state.playlist.total;
         const cached = Array.isArray(state.library) && state.library.find(item => String(item.id) === editor.pid);
-        if (cached) cached.count = state.playlist.total;
+        if (cached) { cached.count = state.playlist.total; state.library = state.library.slice(); }
         if (state.playlist.tracksComplete) state.playlist.loadedTrackCount = state.playlist.tracks.length;
       });
     } catch (error) {
@@ -1674,18 +1614,20 @@
     if (state.playlistEditor && !playlistEditorCurrent(state.playlistEditor)) state.playlistEditor = null;
     if (!playlistCanEdit(playlist) || state.playlistEditor) return;
     const actions = element('div', 'playlist-editor-actions');
-    const metadata = element('button', 'secondary-button', '编辑歌单信息');
-    metadata.type = 'button'; metadata.addEventListener('click', openPlaylistMetadataEditor);
-    const removal = element('button', 'secondary-button', '移除歌曲');
-    removal.type = 'button'; removal.disabled = !playlist.tracks.length; removal.addEventListener('click', openPlaylistRemovalEditor);
-    const reorder = element('button', 'secondary-button', '调整顺序');
-    reorder.type = 'button'; reorder.disabled = !playlistTracksComplete(playlist); reorder.addEventListener('click', openPlaylistReorderEditor);
-    actions.append(metadata, removal, reorder);
-    if (reorder.disabled) actions.append(element('p', 'playlist-editor-note', '歌单歌曲未完整载入，暂时不能调整顺序。'));
+    const complete = playlistTracksComplete(playlist);
+    for (const [mode, label, disabled] of [['metadata', '编辑歌单信息', false],
+      ['removal', '移除歌曲', !playlist.tracks.length], ['reorder', '调整顺序', !complete]]) {
+      const button = element('button', 'secondary-button', label);
+      button.type = 'button'; button.disabled = disabled;
+      button.addEventListener('click', () => beginPlaylistEditor(mode));
+      actions.append(button);
+    }
+    if (!complete) actions.append(element('p', 'playlist-editor-note', '歌单歌曲未完整载入，暂时不能调整顺序。'));
     root.append(actions);
   }
 
-  function renderPlaylistDiscardPrompt(root, editor) {
+  function renderPlaylistEditorMessages(root, editor) {
+    if (editor.error) root.append(element('p', 'playlist-editor-error', editor.error));
     if (!editor.confirmingDiscard) return;
     const prompt = element('section', 'playlist-editor-discard');
     prompt.setAttribute('role', 'alertdialog'); prompt.setAttribute('aria-label', '放弃这些未保存更改');
@@ -1698,11 +1640,8 @@
     actions.append(keep, discard); prompt.append(actions); root.append(prompt);
   }
 
-  function renderPlaylistEditorError(root, editor) {
-    if (editor.error) root.append(element('p', 'playlist-editor-error', editor.error));
-  }
-
   function renderPlaylistEditorButtons(root, editor, label, action, canSave) {
+    renderPlaylistEditorMessages(root, editor);
     const actions = element('div', 'playlist-editor-buttons');
     const save = element('button', 'primary-action', label);
     save.type = 'button'; save.disabled = !!editor.saving || !canSave;
@@ -1710,20 +1649,25 @@
     const cancel = element('button', 'secondary-button', '取消编辑');
     cancel.type = 'button'; cancel.disabled = !!editor.saving; cancel.addEventListener('click', cancelPlaylistEditor);
     actions.append(save, cancel); root.append(actions);
+    return save;
   }
 
   function renderPlaylistMetadataEditor(root, editor) {
     const panel = element('section', 'playlist-editor');
     panel.setAttribute('aria-label', '编辑歌单信息'); panel.append(element('h3', '', '编辑歌单信息'));
-    const nameLabel = element('label', 'playlist-editor-field'); nameLabel.append(element('span', '', '歌单名称'));
-    const name = element('input', ''); name.type = 'text'; name.value = editor.name; name.disabled = !!editor.saving; name.setAttribute('aria-label', '歌单名称');
-    name.addEventListener('input', () => updatePlaylistMetadataDraft('name', name.value)); nameLabel.append(name);
-    const descriptionLabel = element('label', 'playlist-editor-field'); descriptionLabel.append(element('span', '', '歌单简介'));
-    const description = element('textarea', ''); description.value = editor.description; description.rows = 4; description.disabled = !!editor.saving;
-    description.setAttribute('aria-label', '歌单简介'); description.addEventListener('input', () => updatePlaylistMetadataDraft('description', description.value));
-    descriptionLabel.append(description); panel.append(nameLabel, descriptionLabel);
-    renderPlaylistEditorError(panel, editor); renderPlaylistDiscardPrompt(panel, editor);
-    renderPlaylistEditorButtons(panel, editor, editor.saving ? '正在保存…' : '保存信息', savePlaylistMetadata, !!String(editor.name || '').trim());
+    for (const [key, text, tag] of [['name', '歌单名称', 'input'], ['description', '歌单简介', 'textarea']]) {
+      const label = element('label', 'playlist-editor-field');
+      const input = element(tag, '');
+      if (tag === 'textarea') input.rows = 4;
+      input.value = editor[key]; input.disabled = !!editor.saving; input.setAttribute('aria-label', text);
+      input.addEventListener('input', () => {
+        if (!playlistEditorCurrent(editor) || editor.saving) return;
+        editor[key] = input.value;
+        save.disabled = !editor.name.trim();
+      });
+      label.append(element('span', '', text), input); panel.append(label);
+    }
+    const save = renderPlaylistEditorButtons(panel, editor, editor.saving ? '正在保存…' : '保存信息', savePlaylistMetadata, !!editor.name.trim());
     root.append(panel);
   }
 
@@ -1734,32 +1678,36 @@
       const list = element('div', 'playlist-editor-track-list');
       playlist.tracks.forEach((track, index) => {
         const label = element('label', 'playlist-editor-track');
-        const checkbox = element('input', ''); checkbox.type = 'checkbox'; checkbox.checked = editor.selectedIndices.includes(index);
+        const checkbox = element('input', ''); checkbox.type = 'checkbox'; checkbox.checked = editor.selectedIndices.has(index);
         checkbox.setAttribute('aria-label', `选择《${track.title}》`); checkbox.disabled = !!editor.saving;
-        checkbox.addEventListener('change', () => selectPlaylistTrack(index, checkbox.checked));
+        checkbox.addEventListener('change', () => {
+          if (!playlistEditorCurrent(editor) || editor.saving) return;
+          if (checkbox.checked) editor.selectedIndices.add(index);
+          else editor.selectedIndices.delete(index);
+          review.disabled = !editor.selectedIndices.size;
+        });
         const copy = element('span', 'playlist-editor-track-copy');
         copy.append(element('strong', '', track.title), element('span', '', track.artist || track.album || ''));
         label.append(checkbox, copy); list.append(label);
       });
       panel.append(list);
+      const review = renderPlaylistEditorButtons(panel, editor, '检查所选歌曲', reviewPlaylistRemoval, editor.selectedIndices.size);
     } else {
       const list = element('ul', 'playlist-editor-review-list');
-      editor.selectedIndices.forEach(index => {
-        const track = playlist.tracks[index];
-        if (track) list.append(element('li', '', `${track.title}${track.artist ? ` · ${track.artist}` : ''}`));
+      playlist.tracks.forEach((track, index) => {
+        if (editor.selectedIndices.has(index)) list.append(element('li', '', `${track.title}${track.artist ? ` · ${track.artist}` : ''}`));
       });
       panel.append(list);
       const actions = element('div', 'playlist-editor-buttons');
       const revise = element('button', 'secondary-button', '返回修改'); revise.type = 'button'; revise.disabled = !!editor.saving;
-      revise.addEventListener('click', () => { editor.pendingRemovalReview = false; renderTab(); });
-      const confirm = element('button', 'primary-action danger-button', `确认移除 ${editor.selectedIndices.length} 首`);
+      revise.addEventListener('click', () => { editor.pendingRemovalReview = false; editor.error = ''; renderTab(); });
+      const confirm = element('button', 'primary-action danger-button', `确认移除 ${editor.selectedIndices.size} 首`);
       confirm.type = 'button'; confirm.disabled = !!editor.saving; confirm.setAttribute('aria-busy', String(!!editor.saving));
       confirm.addEventListener('click', savePlaylistRemoval);
       const cancel = element('button', 'secondary-button', '取消编辑'); cancel.type = 'button'; cancel.disabled = !!editor.saving;
       cancel.addEventListener('click', cancelPlaylistEditor); actions.append(revise, confirm, cancel); panel.append(actions);
+      renderPlaylistEditorMessages(panel, editor);
     }
-    renderPlaylistEditorError(panel, editor); renderPlaylistDiscardPrompt(panel, editor);
-    if (!editor.pendingRemovalReview) renderPlaylistEditorButtons(panel, editor, '检查所选歌曲', reviewPlaylistRemoval, !!editor.selectedIndices.length);
     root.append(panel);
   }
 
@@ -1767,19 +1715,37 @@
     const panel = element('section', 'playlist-editor'); panel.setAttribute('aria-label', '调整顺序');
     panel.append(element('h3', '', '调整顺序'));
     const list = element('ol', 'playlist-editor-order-list');
-    editor.draftTracks.forEach((row, index) => {
+    const rows = editor.draftTracks;
+    const refresh = rows.map((row, index) => {
       const item = element('li', 'playlist-editor-order-row');
-      const title = element('span', 'playlist-editor-track-copy');
-      title.append(element('strong', '', row.track.title), element('span', '', row.track.artist || row.track.album || ''));
+      const copy = element('span', 'playlist-editor-track-copy');
+      const title = element('strong', ''), artist = element('span', '');
+      copy.append(title, artist);
       const controls = element('span', 'playlist-editor-order-controls');
-      const up = element('button', 'secondary-button', '上移'); up.type = 'button'; up.disabled = index === 0 || !!editor.saving;
-      up.setAttribute('aria-label', `将《${row.track.title}》上移`); up.addEventListener('click', () => movePlaylistTrack(index, -1));
-      const down = element('button', 'secondary-button', '下移'); down.type = 'button'; down.disabled = index === editor.draftTracks.length - 1 || !!editor.saving;
-      down.setAttribute('aria-label', `将《${row.track.title}》下移`); down.addEventListener('click', () => movePlaylistTrack(index, 1));
-      controls.append(up, down); item.append(title, controls); list.append(item);
+      for (const [label, to] of [['上移', index - 1], ['下移', index + 1]]) {
+        const button = element('button', 'secondary-button', label);
+        button.type = 'button'; button.disabled = !rows[to] || !!editor.saving;
+        button.addEventListener('click', () => {
+          if (!playlistEditorCurrent(editor) || editor.saving) return;
+          [rows[index], rows[to]] = [rows[to], rows[index]];
+          refresh[index]();
+          refresh[to]();
+          save.disabled = !playlistEditorHasChanges(editor);
+          if (editor.error) { editor.error = ''; $('.playlist-editor-error', panel).remove(); }
+        });
+        controls.append(button);
+      }
+      item.append(copy, controls); list.append(item);
+      return () => {
+        const { track } = rows[index];
+        title.textContent = track.title;
+        artist.textContent = track.artist || track.album || '';
+        for (const button of controls.children) button.setAttribute('aria-label', `将《${track.title}》${button.textContent}`);
+      };
     });
-    panel.append(list); renderPlaylistEditorError(panel, editor); renderPlaylistDiscardPrompt(panel, editor);
-    renderPlaylistEditorButtons(panel, editor, editor.saving ? '正在保存…' : '保存顺序', savePlaylistReorder, playlistEditorHasChanges(editor));
+    refresh.forEach(update => update());
+    panel.append(list);
+    const save = renderPlaylistEditorButtons(panel, editor, editor.saving ? '正在保存…' : '保存顺序', savePlaylistReorder, playlistEditorHasChanges(editor));
     root.append(panel);
   }
 
@@ -1792,7 +1758,7 @@
     else if (editor.mode === 'reorder') renderPlaylistReorderEditor(root, editor);
   }
 
-  function renderPlaylistPage() {
+  function renderPlaylistPage(firstLoad) {
     const root = $('#tab-content');
     const back = element('button','back-button'); back.type='button'; setIcon(back,'back'); back.append(document.createTextNode('返回')); back.addEventListener('click', handleBack); root.append(back);
     const noun = { recent: '播放记录', album: '专辑', artist: '歌手' }[state.playlistKind] || '歌单';
@@ -1816,11 +1782,24 @@
     if (playlist.loadError) root.append(element('p','login-status-line',playlist.loadError));
     renderPlaylistEditorActions(root, playlist);
     renderPlaylistEditor(root, playlist);
-    if (playlist.tracks.length) root.append(renderSongList(playlist.tracks,{duration:true,actions:true}));
-    else root.append(emptyState('歌单里没有歌曲', '音乐平台没有返回可播放曲目。', null, null));
+    if (!playlist.tracks.length) {
+      root.append(emptyState('歌单里没有歌曲', '音乐平台没有返回可播放曲目。', null, null));
+    } else if (firstLoad && playlist.tracks.length > 24) {
+      const list = element('div', 'song-list');
+      root.append(list);
+      const tracks = playlist.tracks;
+      let index = 0;
+      const appendRows = () => {
+        if (!list.isConnected || state.playlist !== playlist) return;
+        const end = Math.min(index + 24, tracks.length);
+        for (; index < end; index++) list.append(renderTrackRow(tracks[index], tracks, index, { duration: true, actions: true }));
+        if (index < tracks.length) requestAnimationFrame(appendRows);
+      };
+      appendRows();
+    } else root.append(renderSongList(playlist.tracks, { duration: true, actions: true }));
   }
 
-  // A swipe can draw an adjacent page without selecting a tab, changing focus or saving scroll.
+  // Each tab keeps its own vertical scroller, form controls and horizontal rails.
   function renderTabBody(root, tab) {
     root.dataset.tab = tab;
     root.dataset.page = tab;
@@ -1838,43 +1817,159 @@
     syncSystemChrome();
   }
 
-  function renderTab(preserveScroll) {
-    const root = $('#tab-content');
-    const previousScrollTop = preserveScroll === false ? 0 : root.scrollTop;
+  const tabViews = new Map();
+  let detailMotion = null;
+
+  function refreshTabPages(forceTab) {
+    if (!forceTab && (tabTransitionInFlight || tabGesture?.axis === 'horizontal')) return;
+    const inputs = {
+      listen: [state.home, state.homeLoading, state.homeError, state.settings.uiStyle, state.account && displayName()],
+      library: [!!state.account, state.accountSessionGeneration, state.library, state.libraryLoaded,
+        !state.library.length && state.libraryLoading, state.libraryError, state.recentHistory,
+        state.recentHistoryLoaded, !state.recentHistoryLoaded && state.recentHistoryLoading, state.recentHistoryError],
+      search: [state.searchProvider, state.searchType, state.searchLoading, state.searchResults, state.searchError,
+        state.searchProvider === 'qq' && (state.searchError || state.searchResults?.songs?.length === 0)
+          && !!state.qqStatus && !state.qqStatus.loggedIn]
+    };
+    const stage = $('#tab-stage');
+    tabOrder.forEach((tab, index) => {
+      const last = tabViews.get(tab);
+      const next = inputs[tab];
+      if (tab !== forceTab && last && next.every((value, i) => value === last[i])) return;
+      const pane = stage.children[index];
+      const root = pane.firstElementChild;
+      const top = root.scrollTop;
+      const input = tab === 'search' && document.activeElement?.id === 'search-input' ? document.activeElement : null;
+      const selection = input && [input.selectionStart, input.selectionEnd];
+      root.replaceChildren();
+      renderTabBody(root, tab);
+      if (selection) {
+        const field = $('#search-input');
+        field.focus({ preventScroll: true });
+        field.setSelectionRange(...selection);
+      }
+      if (top) root.scrollTop = top;
+      pane.classList.toggle('is-over-cover', root.hasAttribute('data-reel') && root.scrollTop <= 40);
+      tabViews.set(tab, next);
+      if (root.id === 'tab-content') syncTabHeader(root);
+    });
+  }
+
+  function selectTabPage(detail) {
+    const stage = $('#tab-stage');
+    const index = tabOrder.indexOf(state.tab);
+    const pane = $('#detail-pane');
+    const root = (detail ? pane : stage.children[index]).firstElementChild;
+    const old = $('#tab-content');
+    if (old !== root) {
+      old.removeAttribute('id');
+      old.parentElement.inert = true;
+      old.parentElement.setAttribute('aria-hidden', 'true');
+      root.id = 'tab-content';
+      root.parentElement.inert = false;
+      root.parentElement.removeAttribute('aria-hidden');
+    }
     const title = tabTitles[state.tab];
-    $('#top-eyebrow').textContent = title[0]; $('#top-title').textContent = title[1];
+    $('#top-eyebrow').textContent = title[0];
+    $('#top-title').textContent = title[1];
     $$('.tab-item').forEach(button => {
       const active = button.dataset.tab === state.tab;
       button.classList.toggle('is-active', active);
-      button.toggleAttribute('aria-current', active);
-      if (active) button.setAttribute('aria-current','page');
+      if (active) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
     });
-    root.replaceChildren();
-    if (state.playlist || state.playlistLoading || state.playlistError) {
-      root.dataset.tab = state.tab;
-      root.dataset.page = 'detail';
-      root.removeAttribute('data-reel');
-      renderPlaylistPage();
-    } else renderTabBody(root, state.tab);
-    root.scrollTop = previousScrollTop;
+    if ((old.parentElement === pane) !== detail) {
+      pane.hidden = false;
+      const finish = () => {
+        detailMotion = null;
+        if (!detail) {
+          pane.hidden = true;
+          pane.firstElementChild.replaceChildren();
+        }
+      };
+      if (!pane.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        detailMotion?.cancel();
+        finish();
+      } else {
+        if (detailMotion) {
+          detailMotion.reverse();
+        } else {
+          const frames = [
+            { transform: 'translate3d(24%,0,0)', opacity: 0 },
+            { transform: 'translate3d(0,0,0)', opacity: 1 }
+          ];
+          detailMotion = pane.animate(detail ? frames : frames.reverse(), {
+            duration: detail ? 265 : 205, easing: 'cubic-bezier(.2,.75,.2,1)', fill: 'both'
+          });
+        }
+        detailMotion.onfinish = () => {
+          detailMotion.cancel();
+          finish();
+        };
+      }
+    }
     syncTabHeader(root);
+    return root;
   }
 
-  function changeTab(tab, options) {
-    if (!['listen','library','search'].includes(tab)) return;
-    if (state.playlistEditor && !(options && options.skipPlaylistEditor)) {
+  function renderTab(preserveScroll) {
+    const detail = !!(state.playlist || state.playlistLoading || state.playlistError);
+    if (detail && (tabGesture || tabTransitionInFlight)) resetTabPosition();
+    const root = selectTabPage(detail);
+    if (detail) {
+      const previous = preserveScroll === false ? 0 : root.scrollTop;
+      root.dataset.tab = state.tab;
+      root.replaceChildren();
+      renderPlaylistPage(preserveScroll === false);
+      root.scrollTop = previous;
+    } else {
+      refreshTabPages(state.tab);
+      if (preserveScroll === false) root.scrollTop = 0;
+      if (!tabTransitionInFlight) resetTabPosition();
+      syncTabHeader(root);
+    }
+  }
+
+  function resetTabPosition() {
+    const stage = $('#tab-stage');
+    ++tabTransitionGeneration;
+    tabGesture = null;
+    tabTransitionInFlight = false;
+    if (springAnimations.has(stage)) cancelSpring(stage);
+    stage.style.transform = 'translate3d(' + (-100 * tabOrder.indexOf(state.tab)) + '%,0,0)';
+  }
+
+  function settleTab(velocity, focusSearch) {
+    const stage = $('#tab-stage');
+    const generation = ++tabTransitionGeneration;
+    const target = -tabOrder.indexOf(state.tab) * stage.clientWidth;
+    const current = cancelSpring(stage);
+    tabTransitionInFlight = true;
+    springTo(stage, target, 0, tabSpringVelocity(velocity || current.vx, current.x, target), 0, () => {
+      if (generation !== tabTransitionGeneration) return;
+      tabTransitionInFlight = false;
+      stage.style.transform = 'translate3d(' + (-100 * tabOrder.indexOf(state.tab)) + '%,0,0)';
+      refreshTabPages();
+      if (state.tab === 'search' && focusSearch) $('#search-input').focus({ preventScroll: true });
+    });
+  }
+
+  function changeTab(tab, options = {}) {
+    if (state.playlistEditor && !options.skipPlaylistEditor) {
       requestPlaylistEditorExit({ type: 'tab', tab, options });
       return;
     }
-    if (!(options && options.skipSavePreviousScroll) && !state.playlist && !state.playlistLoading && !state.playlistError) state.tabScrollTop[state.tab] = $('#tab-content').scrollTop;
+    const fromDetail = state.playlist || state.playlistLoading || state.playlistError;
+    if (state.playlistId === 'recent-history' && state.playlistLoading) {
+      state.recentHistoryRequestGeneration += 1;
+      state.recentHistoryLoading = false;
+    }
     state.playlistRequestGeneration += 1;
     state.playlist = null; state.playlistId = null; state.playlistLoading = false; state.playlistError = false; state.detailStack = [];
-    state.tab = tab; renderTab(false);
-    const scrollTop = options && Number.isFinite(options.scrollTop) ? Math.max(0, options.scrollTop) : 0;
-    $('#tab-content').scrollTop = scrollTop;
-    syncTabHeader($('#tab-content'));
-    state.tabScrollTop[tab] = scrollTop;
+    state.tab = tab;
+    selectTabPage(false);
+    if (fromDetail) resetTabPosition();
+    settleTab(options.velocity, options.focusSearch);
     if (tab === 'library') {
       loadLibrary();
       if (!state.recentHistoryLoading) loadRecentHistory(true, 20);
@@ -1882,173 +1977,27 @@
     if (tab === 'listen') loadHome();
   }
 
-  function removeTabGhosts() {
-    $$('.tab-page-ghost').forEach(node => {
-      cancelSpring(node);
-      node.remove();
-    });
-  }
-
-  function tabMotionLayer(content) {
-    return state.settings.uiStyle === 'immersive' ? $('#tab-stage') : content;
-  }
-
-  function setTabShade(page, overCover, scrollTop) {
-    if (state.settings.uiStyle !== 'immersive') return;
-    page.classList.toggle('is-over-cover', overCover);
-    page.style.setProperty('--shade-top', scrollTop + 'px');
-  }
-
-  function createTabGhost(content, offsetX) {
-    const rect = content.getBoundingClientRect();
-    const style = getComputedStyle(content);
-    let clipBottom = rect.bottom;
-    ['#mini-player','.tab-bar'].forEach(selector => {
-      const overlay = $(selector);
-      if (!overlay || overlay.hidden || getComputedStyle(overlay).display === 'none') return;
-      clipBottom = Math.min(clipBottom, overlay.getBoundingClientRect().top);
-    });
-    const ghost = element('div','tab-page-ghost');
-    ghost.setAttribute('aria-hidden','true');
-    ghost.inert = true;
-    ghost.style.left = `${rect.left-offsetX}px`;
-    ghost.style.top = `${rect.top}px`;
-    ghost.style.width = `${rect.width}px`;
-    ghost.style.height = `${Math.max(0,clipBottom-rect.top)}px`;
-    ghost.style.padding = '0';
-    const inner = element('div','tab-page-ghost-inner');
-    inner.style.padding = `${style.paddingTop} ${style.paddingRight} ${style.paddingBottom} ${style.paddingLeft}`;
-    inner.style.transform = `translate3d(0,${-content.scrollTop}px,0)`;
-    const rails = $$('.home-slides,.card-rail,.recent-track-rail,.search-tabs', content)
-      .map(rail => [rail, rail.scrollLeft]);
-    Array.from(content.childNodes).forEach(node => inner.append(node));
-    ghost.append(inner);
-    setTabShade(ghost, $('#app').classList.contains('has-home-reel'), 0);
-    ghost.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
-    ghost.querySelectorAll('[tabindex]').forEach(node => node.removeAttribute('tabindex'));
-    $('#app').append(ghost);
-    for (const [rail, left] of rails) if (left) rail.scrollLeft = left;
-    return ghost;
-  }
-
-  // Keep the adjacent tab exactly one viewport away throughout the drag and its rebound.
-  function positionTabPreview(gesture, content, x) {
-    const direction = -Math.sign(x);
-    const tab = direction && tabOrder[tabOrder.indexOf(state.tab) + direction];
-    if (gesture.preview && gesture.preview.dataset.tab !== tab) {
-      gesture.preview.remove();
-      gesture.preview = null;
-    }
-    if (!tab) return;
-    const width = gesture.width;
-    if (!gesture.preview) {
-      const preview = element('div', 'tab-page-ghost tab-content');
-      preview.inert = true;
-      preview.setAttribute('aria-hidden', 'true');
-      Object.assign(preview.style, {
-        position: 'absolute', top: content.offsetTop + 'px', left: content.offsetLeft + 'px',
-        width: width + 'px', height: content.clientHeight + 'px', overflow: 'hidden'
-      });
-      gesture.preview = preview;
-      gesture.previewOffset = direction * width;
-      const draw = () => {
-        preview.replaceChildren();
-        renderTabBody(preview, tab);
-        preview.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
-        preview.scrollTop = state.tabScrollTop[tab] || 0;
-        setTabShade(preview, preview.hasAttribute('data-reel') && preview.scrollTop <= 40, preview.scrollTop);
-      };
-      // Warm the same read-only data a first visit to the library would request.
-      const firstVisit = tab === 'library' && (!state.recentHistoryLoaded || (state.account && !state.libraryLoaded));
-      if (firstVisit) {
-        Promise.all([loadLibrary(), loadRecentHistory(false, 20)]).then(() => {
-          if (tabGesture === gesture && gesture.preview === preview && preview.isConnected) draw();
-        });
-      }
-      $('#app').append(preview);
-      draw();
-    }
-    setMotionPosition(gesture.preview, x + gesture.previewOffset, 0);
-  }
-
-  function navigateTab(tab, direction, velocityX, focusSearch) {
+  function navigateTab(tab, focusSearch = false) {
     if (!tabOrder.includes(tab)) return;
-    const content = $('#tab-content');
-    const layer = tabMotionLayer(content);
-    removeTabGhosts();
+    tabGesture = null;
     if (tab === state.tab && !state.playlist && !state.playlistLoading && !state.playlistError) {
-      const wasInFlight = tabTransitionInFlight;
-      if (wasInFlight) {
-        const generation = ++tabTransitionGeneration;
-        tabTransitionInFlight = false;
-        const current = cancelSpring(layer);
-        springTo(layer,0,0,current.vx,current.vy,() => {
-          if (generation !== tabTransitionGeneration) return;
-          layer.style.opacity='1'; layer.style.willChange='';
-          if (tab === 'search' && focusSearch) setTimeout(() => {
-            if (generation === tabTransitionGeneration && state.tab === 'search') $('#search-input')?.focus({preventScroll:true});
-          },40);
-        });
-      }
-      if (!wasInFlight && tab === 'search' && focusSearch) setTimeout(() => { if (state.tab === 'search' && !tabTransitionInFlight) $('#search-input')?.focus({preventScroll:true}); },40);
+      settleTab(0, focusSearch);
       return;
     }
-    const fromIndex = tabOrder.indexOf(state.tab);
-    const toIndex = tabOrder.indexOf(tab);
-    if (state.playlist || state.playlistLoading || state.playlistError || fromIndex === toIndex) {
-      ++tabTransitionGeneration; tabTransitionInFlight = false;
-      cancelSpring(layer);
-      setMotionPosition(layer,0,0); layer.style.opacity='1'; layer.style.willChange='';
-      changeTab(tab, { scrollTop: state.tabScrollTop[tab] || 0 });
-      if (tab === 'search' && focusSearch) setTimeout(() => { if (state.tab === 'search') $('#search-input')?.focus({preventScroll:true}); },40);
-      return;
-    }
-    const motionReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (motionReduced) {
-      ++tabTransitionGeneration; tabTransitionInFlight = false;
-      cancelSpring(layer); setMotionPosition(layer,0,0); layer.style.opacity='1'; layer.style.willChange='';
-      changeTab(tab, { scrollTop: state.tabScrollTop[tab] || 0 });
-      if (tab === 'search' && focusSearch) setTimeout(() => { if (state.tab === 'search') $('#search-input')?.focus({preventScroll:true}); },40);
-      return;
-    }
-    const actualDirection = direction || Math.sign(toIndex - fromIndex);
-    const width = content.clientWidth || window.innerWidth || 1;
-    const outgoingX = -actualDirection * width;
-    const generation = ++tabTransitionGeneration;
-    tabTransitionInFlight = true;
-    if (!state.playlist && !state.playlistLoading && !state.playlistError) state.tabScrollTop[state.tab] = content.scrollTop;
-    const destinationScroll = state.tabScrollTop[tab] || 0;
-    const current = cancelSpring(layer);
-    const ghost = createTabGhost(content,current.x);
-    layer.style.willChange = 'transform, opacity';
-    const incomingX = current.x + actualDirection * width;
-    changeTab(tab,{scrollTop:destinationScroll,skipSavePreviousScroll:true});
-    setMotionPosition(layer,incomingX,0);
-    setMotionPosition(ghost,current.x,0);
-    const initialVelocity = Number(velocityX)||current.vx;
-    springTo(ghost,outgoingX,0,tabSpringVelocity(initialVelocity,current.x,outgoingX),0,() => ghost.remove());
-    springTo(layer,0,0,tabSpringVelocity(initialVelocity,incomingX,0),0,() => {
-      if (generation !== tabTransitionGeneration) return;
-      layer.style.opacity='1';
-      layer.style.willChange='';
-      tabTransitionInFlight=false;
-      if (tab === 'search' && focusSearch) setTimeout(() => {
-        if (generation === tabTransitionGeneration && state.tab === 'search' && !tabTransitionInFlight) $('#search-input')?.focus({preventScroll:true});
-      },40);
-    });
+    changeTab(tab, { focusSearch });
   }
 
   async function loadHome(force) {
     if (!nativeReady() || state.homeLoading || (state.homeLoaded && !force)) return;
     state.homeLoading = true; state.homeError = false;
-    if (!state.playlist && state.tab === 'listen') renderTab();
+    refreshTabPages();
     try {
       const response = await request('home', {});
       state.home = { playlists: extractPlaylists(response), songs: extractSongs(response, 'netease') };
       state.homeSlide = 0;
       state.homeLoaded = true;
     } catch (_) { state.homeError = true; }
-    finally { state.homeLoading = false; if (!state.playlist && state.tab === 'listen') renderTab(); }
+    finally { state.homeLoading = false; refreshTabPages(); }
   }
 
   async function loadLibrary(force) {
@@ -2061,7 +2010,7 @@
     }
     const generation = ++state.libraryRequestGeneration;
     state.libraryLoading = true; state.libraryError = false;
-    if (!state.playlist && state.tab === 'library') renderTab();
+    refreshTabPages();
     try {
       const response = await request('userPlaylists', {});
       if (generation !== state.libraryRequestGeneration || ownerKey !== accountIdentity(state.account)) return;
@@ -2071,25 +2020,9 @@
     } finally {
       if (generation === state.libraryRequestGeneration && ownerKey === accountIdentity(state.account)) {
         state.libraryLoading = false;
-        if (!state.playlist && state.tab === 'library') renderTab();
+        refreshTabPages();
       }
     }
-  }
-
-  function recentHistoryViewSignature() {
-    if (state.recentHistory.length) {
-      return JSON.stringify([
-        'tracks',
-        state.recentHistoryTotal,
-        state.recentHistory.map(track => [
-          track.provider, track.id, track.title, track.artist, track.album,
-          track.artwork, track.duration, track.lastPlayedAt
-        ])
-      ]);
-    }
-    if (state.recentHistoryLoading) return 'loading';
-    if (state.recentHistoryError) return 'error';
-    return state.recentHistoryLoaded ? 'empty' : 'blank';
   }
 
   async function loadRecentHistory(force, requestedLimit) {
@@ -2097,13 +2030,14 @@
     const limit = Math.min(100, Math.max(1, Math.floor(Number(requestedLimit) || 20)));
     const generation = ++state.recentHistoryRequestGeneration;
     state.recentHistoryLoading = true; state.recentHistoryError = false;
-    if (!state.recentHistory.length && state.tab === 'library' && !state.playlist && !state.playlistLoading && !state.playlistError) renderTab();
-    const visibleBeforeResponse = recentHistoryViewSignature();
+    if (!state.recentHistoryLoaded) refreshTabPages();
     try {
       const response = await request('recentHistory', { limit });
       if (generation !== state.recentHistoryRequestGeneration) return;
       if (!apiRequestSucceeded(response) || !Array.isArray(response.tracks)) throw safeFailure();
-      state.recentHistory = response.tracks.map(item => normalizeTrack(item, item && item.provider)).filter(Boolean);
+      const tracks = response.tracks.map(item => normalizeTrack(item, item && item.provider)).filter(Boolean);
+      // Keep the horizontal rail and playlist rows when the native snapshot did not change.
+      if (JSON.stringify(tracks) !== JSON.stringify(state.recentHistory)) state.recentHistory = tracks;
       const total = Number(response.total);
       state.recentHistoryTotal = Number.isFinite(total) ? Math.max(state.recentHistory.length, Math.floor(total)) : state.recentHistory.length;
       state.recentHistoryLoaded = true;
@@ -2112,7 +2046,7 @@
     } finally {
       if (generation === state.recentHistoryRequestGeneration) {
         state.recentHistoryLoading = false;
-        if (visibleBeforeResponse !== recentHistoryViewSignature() && state.tab === 'library' && !state.playlist && !state.playlistLoading && !state.playlistError) renderTab();
+        refreshTabPages();
       }
     }
   }
@@ -2163,7 +2097,8 @@
       if (generation === state.playlistRequestGeneration) state.playlistError = true;
     } finally {
       if (generation === state.playlistRequestGeneration) {
-        state.playlistLoading = false; renderTab(); $('#tab-content').scrollTop = 0;
+        state.playlistLoading = false;
+        renderTab(false);
       }
     }
   }
@@ -2427,20 +2362,9 @@
   async function runSearch(query) {
     const term = String(query || '').trim();
     if (!term || !nativeReady()) return;
-    const oldInput = $('#search-input');
-    const preserveFocus = !!(oldInput && document.activeElement === oldInput);
-    const caret = preserveFocus ? oldInput.selectionStart : null;
-    const restoreInput = () => {
-      if (!preserveFocus) return;
-      const input = $('#search-input');
-      if (!input) return;
-      input.focus({preventScroll:true});
-      if (caret !== null && typeof input.setSelectionRange === 'function') input.setSelectionRange(caret,caret);
-    };
     const generation = ++state.searchRequestGeneration;
     state.searchLoading = true; state.searchError = false; state.searchResults = null; state.searchQuery = term;
-    if (!state.playlist && state.tab === 'search') renderTab();
-    restoreInput();
+    refreshTabPages();
     const provider = state.searchProvider;
     try {
       const response = provider === 'qq'
@@ -2456,7 +2380,7 @@
     } finally {
       if (generation === state.searchRequestGeneration) {
         state.searchLoading = false;
-        if (!state.playlist && state.tab === 'search') { renderTab(); restoreInput(); }
+        refreshTabPages();
       }
     }
   }
@@ -2598,21 +2522,31 @@
     });
   }
 
+  function dismissSheet(id, velocityY, isCurrent, onRest) {
+    const overlay = $('#' + id + '-overlay');
+    const sheet = $('#' + id + '-sheet');
+    const scrim = $('#' + id + '-scrim');
+    const current = cancelSpring(sheet);
+    scrim.style.transition = '';
+    scrim.style.opacity = '';
+    overlay.classList.add('is-closing');
+    const height = Math.max(window.innerHeight, sheet.offsetHeight);
+    springTo(sheet, 0, height, current.vx, Math.max(0, Number(velocityY) || current.vy), () => {
+      if (!isCurrent()) return;
+      overlay.classList.remove('is-open', 'is-closing');
+      overlay.setAttribute('aria-hidden', 'true');
+      sheet.style.transform = '';
+      onRest?.();
+    });
+  }
+
   function closePlayer(velocityY) {
     playerVolume?.close();
-    state.playerDetailLookup = null;
-    const overlay = $('#player-overlay'); const sheet = $('#player-sheet');
-    if (!state.fullPlayer && !overlay.classList.contains('is-open')) return false;
+    setPlayerDetailLookup(null);
+    if (!state.fullPlayer && !$('#player-overlay').classList.contains('is-open')) return false;
     const generation = ++playerGeneration;
     resetPlayerPanels();
-    const current = cancelSpring(sheet);
-    $('#player-scrim').style.opacity = '';
-    overlay.classList.add('is-closing');
-    springTo(sheet,0,Math.max(window.innerHeight,sheet.offsetHeight),current.vx,Math.max(0,Number(velocityY)||current.vy),() => {
-      if (generation !== playerGeneration) return;
-      overlay.classList.remove('is-open','is-closing');
-      overlay.setAttribute('aria-hidden','true');
-      sheet.style.transform = '';
+    dismissSheet('player', velocityY, () => generation === playerGeneration, () => {
       state.fullPlayer = false;
       syncSystemChrome();
     });
@@ -2628,7 +2562,7 @@
     overlay.classList.add('is-open'); overlay.classList.remove('is-closing');
     overlay.setAttribute('aria-hidden','false');
     $('#queue-scrim').style.opacity = '';
-    renderQueueIfChanged();
+    renderQueueWindow($('#queue-list-sheet'), true);
     const current = cancelSpring(sheet);
     requestAnimationFrame(() => {
       if (generation !== queueSheetGeneration || !state.queueSheetOpen) return;
@@ -2638,18 +2572,9 @@
 
   function closeQueueSheet(velocityY) {
     if (!state.queueSheetOpen) return false;
-    const overlay = $('#queue-overlay'); const sheet = $('#queue-sheet');
     const generation = ++queueSheetGeneration;
-    const current = cancelSpring(sheet);
-    $('#queue-scrim').style.opacity = '';
-    overlay.classList.add('is-closing');
-    springTo(sheet,0,Math.max(window.innerHeight,sheet.offsetHeight),current.vx,Math.max(0,Number(velocityY)||current.vy),() => {
-      if (generation !== queueSheetGeneration) return;
+    dismissSheet('queue', velocityY, () => generation === queueSheetGeneration, () => {
       state.queueSheetOpen = false;
-      overlay.classList.remove('is-open','is-closing');
-      overlay.setAttribute('aria-hidden','true');
-      sheet.style.transform = '';
-      const scrim = $('#queue-scrim'); scrim.style.opacity = '';
     });
     return true;
   }
@@ -2693,9 +2618,10 @@
         return true;
       }
       state.playlist = null; state.playlistId = null; state.playlistLoading = false; state.playlistError = false;
-      renderTab();
-      $('#tab-content').scrollTop = state.playlistOriginScrollTop;
-      syncTabHeader($('#tab-content'));
+      const root = selectTabPage(false);
+      refreshTabPages();
+      root.scrollTop = state.playlistOriginScrollTop;
+      syncTabHeader(root);
       return true;
     }
     return false;
@@ -2860,10 +2786,11 @@
 
   function updateArt(node, url, size) {
     if (!node) return;
+    const safe = sizedArtwork(url, size);
+    if (safe && node.querySelector('img')?.getAttribute('src') === safe) return;
     const fallback = element('span','art-mark');
     setIcon(fallback, 'music');
     node.replaceChildren(fallback);
-    const safe = sizedArtwork(url, size);
     if (safe) {
       const img = document.createElement('img'); img.alt = ''; img.decoding = 'async'; img.referrerPolicy = 'no-referrer'; img.src = safe; img.onerror = () => img.remove(); node.append(img);
     }
@@ -2892,7 +2819,7 @@
   function playbackErrorMessage(code, preference) {
     switch (String(code || '')) {
       case 'match_not_found':
-        return '未找到同一版本的音源（已拦截不匹配歌曲），可在曲库中搜索其他版本。';
+        return '未找到同一版本的可播音源，已停止播放。';
       case 'trial_unavailable':
         return preference === 'netease'
           ? '该曲目在网易云仅提供试听片段，可切换自动音源尝试 QQ。'
@@ -2938,14 +2865,14 @@
     }
     const hasTrack = !!track;
     $('#mini-player').hidden = !hasTrack;
-    $('#player-artist').disabled = !hasTrack || !!state.playerDetailLookup;
-    $('#player-album').disabled = !hasTrack || !!state.playerDetailLookup;
+    syncPlayerDetailButtons();
     if (standbyActive()) {
       if (track && favoriteTrackKey(track) !== state.favorite.key) loadFavoriteStatus(track);
       else if (!track && state.favorite.key) invalidateFavoriteStatus(false);
       syncStandby();
       return;
     }
+    renderQueueIfChanged();
     if (!hasTrack) {
       if (lastTrackSignature) {
         updateArt($('#player-artwork'), '', 360);
@@ -2964,7 +2891,7 @@
       return;
     }
     updateSourceLabels();
-    const trackSignature = JSON.stringify([track.id,track.provider,track.title,track.artist,track.album,track.artwork,state.media.source]);
+    const trackSignature = JSON.stringify([track.id,track.provider,track.title,track.artist,track.album,track.artwork]);
     if (trackSignature !== lastTrackSignature) {
       lastTrackSignature = trackSignature;
       $('#mini-title').textContent = currentTrackTitle(track);
@@ -2998,7 +2925,6 @@
     modeButton.classList.toggle('is-selected', mode !== 'order');
     modeButton.setAttribute('aria-label', `${PLAY_MODE_LABELS[mode]}，点按切换播放模式`);
     $('#player-track-more').disabled = !track;
-    renderQueueIfChanged();
     updateLyricsActive();
   }
 
@@ -3037,9 +2963,12 @@
     slider.parentElement.style.setProperty('--progress', percentage);
     if (hasPlayerDeck()) $('#mini-player').style.setProperty('--mini-progress', percentage);
     const elapsed = formatTime(position);
-    slider.setAttribute('aria-valuetext', `${elapsed} / ${formatTime(duration)}`);
-    $('#elapsed-time').textContent = elapsed;
-    $('#remaining-time').textContent = `−${formatTime(Math.max(0, duration - position))}`;
+    const readout = elapsed + ' / ' + formatTime(duration);
+    if (slider.getAttribute('aria-valuetext') !== readout) slider.setAttribute('aria-valuetext', readout);
+    const remaining = '−' + formatTime(Math.max(0, duration - position));
+    const elapsedLabel = $('#elapsed-time'), remainingLabel = $('#remaining-time');
+    if (elapsedLabel.textContent !== elapsed) elapsedLabel.textContent = elapsed;
+    if (remainingLabel.textContent !== remaining) remainingLabel.textContent = remaining;
   }
 
   function updateProgress() {
@@ -3389,17 +3318,8 @@
     if (!trackActions) return false;
     trackActions = null;
     trackActionsGeneration += 1;
-    const overlay = $('#track-actions-overlay'); const sheet = $('#track-actions-sheet');
     const generation = ++trackActionsSheetGeneration;
-    const current = cancelSpring(sheet);
-    $('#track-actions-scrim').style.opacity = '';
-    overlay.classList.add('is-closing');
-    springTo(sheet,0,Math.max(window.innerHeight,sheet.offsetHeight),current.vx,Math.max(0,Number(velocityY)||current.vy),() => {
-      if (generation !== trackActionsSheetGeneration) return;
-      overlay.classList.remove('is-open','is-closing');
-      overlay.setAttribute('aria-hidden','true');
-      sheet.style.transform = '';
-    });
+    dismissSheet('track-actions', velocityY, () => generation === trackActionsSheetGeneration);
     return true;
   }
 
@@ -3528,14 +3448,23 @@
     return kind === 'artist' ? refs.artists : refs.albumId;
   }
 
+  function syncPlayerDetailButtons() {
+    const disabled = !state.media.track || !!state.playerDetailLookup;
+    $('#player-artist').disabled = disabled;
+    $('#player-album').disabled = disabled;
+  }
+
+  function setPlayerDetailLookup(lookup) {
+    state.playerDetailLookup = lookup;
+    syncPlayerDetailButtons();
+  }
+
   // Resolve in place without showing an intermediate action sheet.
   async function openPlayerDetail(kind) {
     const track = state.media.track;
     if (!track || !state.fullPlayer || state.playerDetailLookup) return;
     const lookup = { track, generation: playerGeneration, key: favoriteTrackKey(track) };
-    state.playerDetailLookup = lookup;
-    $('#player-artist').disabled = true;
-    $('#player-album').disabled = true;
+    setPlayerDetailLookup(lookup);
     const current = () => state.playerDetailLookup === lookup && state.fullPlayer
       && lookup.generation === playerGeneration && lookup.key === favoriteTrackKey(state.media.track);
     try {
@@ -3561,9 +3490,7 @@
     } catch (_) {
       if (current()) showToast(`暂时无法读取${kind === 'album' ? '专辑' : '歌手'}，请稍后重试`);
     } finally {
-      if (state.playerDetailLookup === lookup) state.playerDetailLookup = null;
-      $('#player-artist').disabled = !state.media.track || !!state.playerDetailLookup;
-      $('#player-album').disabled = !state.media.track || !!state.playerDetailLookup;
+      if (state.playerDetailLookup === lookup) setPlayerDetailLookup(null);
     }
   }
 
@@ -3817,9 +3744,6 @@
     if (track) {
       if (track.provider === 'netease') add({ provider: 'netease', id: track.id });
       else if (track.provider === 'qq') add({ provider: 'qq', id: track.id });
-      if (track.qqMid && Number(track.qqMidVersion) >= 2) {
-        add({ provider: 'qq', id: track.qqMid });
-      }
     }
     return targets;
   }
@@ -4000,19 +3924,21 @@
     if (force || index !== state.lyricsIndex) updateDeckCaption(index);
     if (!state.lyrics.length) return;
     if (index === state.lyricsIndex && !force) return;
+    const list = $('#lyrics-lines');
+    const previous = list.children[state.lyricsIndex];
+    const active = list.children[index];
+    if (previous !== active) {
+      previous?.classList.remove('is-active');
+      previous?.setAttribute('aria-current', 'false');
+      active?.classList.add('is-active');
+      active?.setAttribute('aria-current', 'true');
+    }
     state.lyricsIndex = index;
-    $$('.lyric-line', $('#lyrics-lines')).forEach((line,i) => {
-      const active = i === index;
-      line.classList.toggle('is-active',active);
-      line.setAttribute('aria-current',active ? 'true' : 'false');
-    });
     if (index >= 0 && state.fullPlayer && state.playerView === 'lyrics' && !playerPanelGesture && performance.now() >= lyricsManualUntil) {
-      const active = $('.lyric-line.is-active',$('#lyrics-lines'));
-      const list = $('#lyrics-lines');
-      if (active && list) {
-        const activeTop = active.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+      if (active) {
         const viewport = $('#player-scroll').getBoundingClientRect();
         const bounds = list.getBoundingClientRect();
+        const activeTop = active.getBoundingClientRect().top - bounds.top + list.scrollTop;
         const top = Math.max(bounds.top, viewport.top);
         const bottom = Math.min(bounds.bottom, viewport.bottom);
         if (bottom - top < 30) return;
@@ -4137,54 +4063,65 @@
     updateStandbyMode();
   }
 
-  function renderQueueWindow(list, dismissOnSelect, signature, force) {
-    if (!list) return;
-    const queue = state.media.queue || [];
-    const scroller = dismissOnSelect ? $('#queue-sheet-content') : list;
-    if (!scroller) return;
-    const viewportHeight = scroller.clientHeight;
-    if (!viewportHeight) return;
-    const maxScrollTop = Math.max(0, queue.length * QUEUE_ROW_HEIGHT - viewportHeight);
-    const scrollTop = Math.min(maxScrollTop,Math.max(0,scroller.scrollTop || 0));
-    if (scroller.scrollTop !== scrollTop) scroller.scrollTop = scrollTop;
-    const start = Math.max(0, Math.floor(scrollTop / QUEUE_ROW_HEIGHT) - QUEUE_WINDOW_OVERSCAN);
-    const end = Math.min(queue.length, Math.ceil((scrollTop + viewportHeight) / QUEUE_ROW_HEIGHT) + QUEUE_WINDOW_OVERSCAN);
-    if (!force && list.dataset.queueSignature === signature && Number(list.dataset.queueStart) === start && Number(list.dataset.queueEnd) === end) return;
+  function renderQueueWindow(list, dismissOnSelect, mediaUpdate = false) {
+    const { queue, index } = state.media;
+    let view = queueWindows.get(list);
+    if (mediaUpdate && view?.queue === queue && view.index === index) return;
 
-    list.replaceChildren();
-    list.dataset.queueSignature = signature;
-    list.dataset.queueStart = String(start);
-    list.dataset.queueEnd = String(end);
-    const spacer = height => {
-      if (height <= 0) return null;
-      const node = element('div', 'queue-window-spacer');
-      node.setAttribute('aria-hidden', 'true');
-      node.style.height = `${height}px`;
-      return node;
-    };
-    if (!queue.length) {
-      list.append(element('p', 'lyrics-empty', '播放列表为空'));
-      return;
+    const scroller = dismissOnSelect ? $('#queue-sheet-content') : list;
+    const height = scroller.clientHeight;
+    if (!height) return;
+    const scroll = Math.min(Math.max(0, queue.length * QUEUE_ROW_HEIGHT - height), Math.max(0, scroller.scrollTop));
+    if (view?.queue !== queue) {
+      // Native publishes a new normalized array only when queueVersion changes.
+      const top = element('div', 'queue-window-spacer');
+      const bottom = element('div', 'queue-window-spacer');
+      view = { queue, top, bottom, rows: new Map() };
+      queueWindows.set(list, view);
+      if (queue.length) list.replaceChildren(top, bottom);
+      else list.replaceChildren(element('p', 'lyrics-empty', '播放列表为空'));
     }
-    const top = spacer(start * QUEUE_ROW_HEIGHT);
-    if (top) list.append(top);
-    for (let index = start; index < end; index += 1) {
-      const track = normalizeTrack(queue[index], queue[index] && queue[index].provider);
-      if (!track) continue;
-      const row = renderTrackRow(track, queue, index, {
-        duration: true,
-        onSelect: () => {
-          if (dismissOnSelect) closeQueueSheet();
-          playTracks(state.media.queue, index);
+    const start = Math.max(0, Math.floor(scroll / QUEUE_ROW_HEIGHT) - QUEUE_WINDOW_OVERSCAN);
+    const end = Math.min(queue.length, Math.ceil((scroll + height) / QUEUE_ROW_HEIGHT) + QUEUE_WINDOW_OVERSCAN);
+    const { rows, top, bottom } = view;
+    if (start !== view.start || end !== view.end) {
+      for (const [i, row] of rows) {
+        if (i >= start && i < end) continue;
+        row.remove();
+        rows.delete(i);
+      }
+      top.style.height = start * QUEUE_ROW_HEIGHT + 'px';
+      bottom.style.height = (queue.length - end) * QUEUE_ROW_HEIGHT + 'px';
+      let cursor = top.nextSibling;
+      for (let i = start; i < end; i++) {
+        const row = rows.get(i);
+        if (row) {
+          cursor = row.nextSibling;
+          continue;
         }
-      });
-      row.dataset.queueIndex = String(index);
-      if (index === state.media.index) { row.classList.add('is-current'); row.setAttribute('aria-current', 'true'); }
-      list.append(row);
+        const added = renderTrackRow(queue[i], queue, i, {
+          duration: true,
+          onSelect: () => {
+            if (dismissOnSelect) closeQueueSheet();
+            playTracks(queue, i);
+          }
+        });
+        added.dataset.queueIndex = String(i);
+        rows.set(i, added);
+        list.insertBefore(added, cursor);
+      }
+      view.start = start;
+      view.end = end;
     }
-    const bottom = spacer(Math.max(0, queue.length - end) * QUEUE_ROW_HEIGHT);
-    if (bottom) list.append(bottom);
-    scroller.scrollTop = scrollTop;
+    const current = rows.get(index);
+    if (view.current !== current) {
+      view.current?.classList.remove('is-current');
+      view.current?.removeAttribute('aria-current');
+      current?.classList.add('is-current');
+      current?.setAttribute('aria-current', 'true');
+      view.current = current;
+    }
+    view.index = index;
   }
 
   function installQueueVirtualization() {
@@ -4194,7 +4131,7 @@
         if (frame) return;
         frame = requestAnimationFrame(() => {
           frame = 0;
-          renderQueueWindow(list, dismissOnSelect, lastQueueSignature, false);
+          renderQueueWindow(list, dismissOnSelect);
         });
       }, { passive: true });
     };
@@ -4202,30 +4139,11 @@
     attach($('#queue-list-sheet'), true, $('#queue-sheet-content'));
   }
 
-  function renderQueueIfChanged(force) {
-    const queue = state.media.queue || [];
-    if (queue !== queueSignatureSource) {
-      queueSignatureSource = queue;
-      queueSignatureValue = queue.map(track => track && track.id != null
-        ? `${track.provider || 'netease'}:${String(track.id)}:${track.title || ''}:${track.artist || ''}`
-        : '').join('|');
+  function renderQueueIfChanged() {
+    if (state.queueSheetOpen) renderQueueWindow($('#queue-list-sheet'), true, true);
+    if (state.fullPlayer && (state.playerView === 'queue' || playerPanelGesture?.axis === 'horizontal')) {
+      renderQueueWindow($('#queue-list'), false, true);
     }
-    const signature = queueSignatureValue;
-    const changed = !!force || signature !== lastQueueSignature;
-    const indexChanged = state.media.index !== lastQueueIndex;
-    if (!changed && !indexChanged) return;
-    if (changed) lastQueueSignature = signature;
-    renderQueueWindow($('#queue-list'), false, signature, changed);
-    renderQueueWindow($('#queue-list-sheet'), true, signature, changed);
-    if (!changed && indexChanged) {
-      $$('#queue-list .song-row[data-queue-index], #queue-list-sheet .song-row[data-queue-index]').forEach(row => {
-        const current = Number(row.dataset.queueIndex) === state.media.index;
-        row.classList.toggle('is-current', current);
-        if (current) row.setAttribute('aria-current', 'true');
-        else row.removeAttribute('aria-current');
-      });
-    }
-    lastQueueIndex = state.media.index;
   }
 
   function playerExpandedTop() {
@@ -4400,11 +4318,11 @@
     const pager = $('#player-pager');
     if (gesture && pager.hasPointerCapture && pager.hasPointerCapture(gesture.pointerId)) pager.releasePointerCapture(gesture.pointerId);
     const track = $('#player-pager-track');
-    cancelSpring(track);
+    if (springAnimations.has(track)) cancelSpring(track);
     setMotionPosition(track, playerPanelTarget(state.playerView), 0);
     $('#player-pager').classList.remove('is-moving','is-dragging');
     updatePlayerPanelSelection(state.playerView);
-    renderQueueWindow($('#queue-list'), false, lastQueueSignature, false);
+    if (state.fullPlayer && state.playerView === 'queue') renderQueueWindow($('#queue-list'), false);
   }
 
   function setPlayerView(view, options) {
@@ -4416,7 +4334,7 @@
     playerPanelGesture = null;
     pager.classList.remove('is-dragging');
     updatePlayerPanelSelection(next);
-    renderQueueWindow($('#queue-list'), false, lastQueueSignature, false);
+    if (state.fullPlayer && next === 'queue') renderQueueWindow($('#queue-list'), false);
     const target = playerPanelTarget(next);
     const finish = () => {
       if (generation !== playerPanelGeneration) return;
@@ -4468,10 +4386,11 @@
         if (gesture.axis === 'pending' && Math.abs(dx) <= Math.abs(dy) * 1.15) return;
         if (gesture.axis === 'pending') gesture.axis = 'horizontal';
         if (pager.setPointerCapture) pager.setPointerCapture(event.pointerId);
-        if (gesture.axis === 'horizontal') pager.classList.add('is-moving','is-dragging');
-        // Both real panels remain mounted; scroll positions and virtual rows survive.
-        $('#lyrics-panel').inert = false; $('#queue-panel').inert = false;
-        renderQueueWindow($('#queue-list'), false, lastQueueSignature, false);
+        if (gesture.axis === 'horizontal') {
+          pager.classList.add('is-moving','is-dragging');
+          $('#lyrics-panel').inert = false; $('#queue-panel').inert = false;
+          renderQueueWindow($('#queue-list'), false);
+        }
       }
       if (gesture.axis === 'vertical') {
         lyricsManualUntil = performance.now() + 4000;
@@ -4536,7 +4455,9 @@
     $('#lyrics-lines').addEventListener('wheel',() => {
       lyricsManualUntil = performance.now() + 4000; resumeLyricsLater();
     },{passive:true});
-    if (window.ResizeObserver) new ResizeObserver(() => { resetPlayerPanels(); updateLyricsActive(true); }).observe(pager);
+    if (window.ResizeObserver) new ResizeObserver(() => {
+      if (state.fullPlayer) { resetPlayerPanels(); updateLyricsActive(true); }
+    }).observe(pager);
     window.addEventListener('blur',resetPlayerPanels);
   }
 
@@ -4586,10 +4507,12 @@
     }
     const next = normalizeMediaState(parseNativeObject(rawState,{}));
     applyPendingPlayerModes(next);
-    const oldTrack = state.media.track;
-    const trackKey = next.track && `${next.source}:${next.track.id}:${next.track.provider}`;
-    const oldKey = oldTrack && `${state.media.source}:${oldTrack.id}:${oldTrack.provider}`;
-    const newSuccessfulTrack = !!next.playing && (!state.media.playing || trackKey !== oldKey);
+    const trackKey = favoriteTrackKey(next.track);
+    const newSuccessfulTrack = !!next.playing && (!state.media.playing || next.source !== state.media.source
+      || trackKey !== favoriteTrackKey(state.media.track));
+    if (state.playerDetailLookup && state.playerDetailLookup.key !== trackKey) {
+      state.playerDetailLookup = null;
+    }
     const miniTransition = animateMiniTrackHandoff(trackKey);
     state.media = next;
     fetchLyricsForCurrent();
@@ -4624,74 +4547,26 @@
     });
   }
 
-  function installSheetGesture() {
-    const handle = $('#player-grab-area'); const sheet = $('#player-sheet');
-    let gesture = null;
-    handle.addEventListener('pointerdown', event => {
-      if (event.button !== undefined && event.button !== 0) return;
-      if (event.target && typeof event.target.closest === 'function' && event.target.closest('button')) return;
-      if (!state.fullPlayer) return;
-      const current = cancelSpring(sheet);
-      gesture = { pointerId:event.pointerId, axis:'pending', startX:event.clientX, startY:event.clientY, offsetY:current.y, y:current.y, samples:[{x:event.clientX,y:event.clientY,t:performance.now()}] };
-    });
-    handle.addEventListener('pointermove', event => {
-      if (!gesture || gesture.pointerId !== event.pointerId) return;
-      const dx = event.clientX - gesture.startX; const dy = event.clientY - gesture.startY;
-      if (gesture.axis === 'pending') {
-        if (Math.max(Math.abs(dx),Math.abs(dy)) < 10) return;
-        if (Math.abs(dy) > Math.abs(dx) * 1.12) {
-          gesture.axis = 'vertical';
-          if (handle.setPointerCapture) handle.setPointerCapture(event.pointerId);
-        } else if (Math.abs(dx) > Math.abs(dy) * 1.12) {
-          gesture = null;
-          const current = cancelSpring(sheet);
-          springTo(sheet,0,0,current.vx,current.vy);
-          return;
-        } else return;
-      }
-      if (gesture.axis !== 'vertical') return;
-      event.preventDefault();
-      gesture.y = Math.max(0,gesture.offsetY + dy);
-      sampleGesture(gesture,event.clientX,event.clientY);
-      setMotionPosition(sheet,0,gesture.y);
-      $('#player-scrim').style.opacity = String(Math.max(0,1-gesture.y/Math.max(1,sheet.offsetHeight)));
-    },{passive:false});
-    const end = (event,cancelled) => {
-      if (!gesture || gesture.pointerId !== event.pointerId) return;
-      const current = gesture; gesture = null;
-      if (current.axis !== 'vertical') {
-        const position = cancelSpring(sheet);
-        springTo(sheet,0,0,position.vx,position.vy,() => { $('#player-scrim').style.opacity = ''; });
-        return;
-      }
-      const velocity = gestureVelocity(current.samples,'y');
-      const projected = current.y + Math.max(0,velocity)*.16;
-      const threshold = Math.min(170,window.innerHeight*.21);
-      if (!cancelled && (projected > threshold || velocity > 900)) {
-        closePlayer(velocity);
-      } else {
-        springTo(sheet,0,0,0,Math.min(0,velocity),() => { $('#player-scrim').style.opacity = ''; });
-      }
-    };
-    handle.addEventListener('pointerup',event => end(event,false));
-    handle.addEventListener('pointercancel',event => end(event,true));
-  }
-
-  function installSheetDrag(handle, sheet, scrim, isOpen, close) {
+  function installSheetDrag(handle, id, generation, close) {
+    const overlay = $('#' + id + '-overlay');
+    const sheet = $('#' + id + '-sheet');
+    const scrim = $('#' + id + '-scrim');
     let gesture = null;
     handle.addEventListener('pointerdown',event => {
       if (event.button !== undefined && event.button !== 0) return;
-      if (!isOpen() || event.target.closest('button')) return;
+      if (event.isPrimary === false || !overlay.matches('.is-open:not(.is-closing)') || event.target.closest('button')) return;
       const current = cancelSpring(sheet);
-      gesture = { pointerId:event.pointerId, axis:'pending', startX:event.clientX, startY:event.clientY, offsetY:current.y, y:current.y, samples:[{x:event.clientX,y:event.clientY,t:performance.now()}] };
+      gesture = { generation:generation(), pointerId:event.pointerId, axis:'pending', startX:event.clientX, startY:event.clientY, offsetY:current.y, y:current.y, samples:[{x:event.clientX,y:event.clientY,t:performance.now()}] };
     });
     handle.addEventListener('pointermove',event => {
-      if (!gesture || gesture.pointerId !== event.pointerId) return;
+      if (!gesture || gesture.pointerId !== event.pointerId || gesture.generation !== generation()) return;
       const dx = event.clientX-gesture.startX; const dy = event.clientY-gesture.startY;
       if (gesture.axis === 'pending') {
         if (Math.max(Math.abs(dx),Math.abs(dy)) < 10) return;
         if (Math.abs(dy) > Math.abs(dx)*1.12) {
           gesture.axis = 'vertical';
+          gesture.height = Math.max(1, sheet.offsetHeight);
+          scrim.style.transition = 'none';
           if (handle.setPointerCapture) handle.setPointerCapture(event.pointerId);
         } else if (Math.abs(dx) > Math.abs(dy)*1.12) {
           gesture = null;
@@ -4705,135 +4580,95 @@
       gesture.y = Math.max(0,gesture.offsetY+dy);
       sampleGesture(gesture,event.clientX,event.clientY);
       setMotionPosition(sheet,0,gesture.y);
-      scrim.style.opacity = String(Math.max(0,1-gesture.y/Math.max(1,sheet.offsetHeight)));
+      scrim.style.opacity = String(Math.max(0, 1 - gesture.y / gesture.height));
     },{passive:false});
     const end = (event,cancelled) => {
       if (!gesture || gesture.pointerId !== event.pointerId) return;
       const currentGesture = gesture; gesture = null;
+      // Back can dismiss a sheet while its handle still owns the pointer.
+      if (currentGesture.generation !== generation()) return;
       if (currentGesture.axis !== 'vertical') {
         const position = cancelSpring(sheet);
         springTo(sheet,0,0,position.vx,position.vy,() => { scrim.style.opacity = ''; });
         return;
       }
+      scrim.style.transition = '';
       const velocity = gestureVelocity(currentGesture.samples,'y');
       const projected = currentGesture.y + Math.max(0,velocity)*.16;
       const threshold = Math.min(170,window.innerHeight*.21);
       if (!cancelled && (projected > threshold || velocity > 900)) close(velocity);
-      else springTo(sheet,0,0,0,Math.min(0,velocity),() => { scrim.style.opacity = ''; });
+      else {
+        scrim.style.opacity = '';
+        springTo(sheet, 0, 0, 0, Math.min(0, velocity));
+      }
     };
     handle.addEventListener('pointerup',event => end(event,false));
     handle.addEventListener('pointercancel',event => end(event,true));
+    handle.addEventListener('lostpointercapture',event => {
+      if (event.target === handle) end(event, true);
+    });
   }
 
   function installTabSwipe() {
-    const content = $('#tab-content');
+    const stage = $('#tab-stage');
     const surface = $('#app');
+    const viewport = $('#tab-viewport');
     let suppressClickUntil = 0;
     let suppressClickTarget = null;
-    const blockedTarget = target => !!(target && target.closest && target.closest(
+    const blockedTarget = target => !!target.closest(
       'input,textarea,select,[contenteditable="true"],.card-rail,.recent-track-rail,.search-tabs,.search-source-row,.mini-player,.player-overlay,.sheet-overlay,.tab-bar,.topbar,[data-swipe-exclude]'
-    ));
-    const inGestureArea = event => {
-      const rect = content.getBoundingClientRect();
-      const shell = surface.getBoundingClientRect();
-      let bottom = rect.bottom;
-      ['#mini-player','.tab-bar'].forEach(selector => {
-        const overlay = $(selector);
-        if (!overlay || overlay.hidden || getComputedStyle(overlay).display === 'none') return;
-        bottom = Math.min(bottom,overlay.getBoundingClientRect().top);
-      });
-      return event.clientX >= shell.left && event.clientX <= shell.right && event.clientY >= rect.top && event.clientY < bottom;
-    };
-    const settleHome = (velocityX, gesture) => {
-      const layer = tabMotionLayer(content);
-      const current = motionPosition(layer);
-      const velocity = tabSpringVelocity(velocityX, current.x, 0);
-      if (gesture?.preview) {
-        const preview = gesture.preview;
-        springTo(preview, gesture.previewOffset, 0, velocity, 0, () => preview.remove());
-      }
-      springTo(layer, 0, 0, velocity, 0, () => {
-        layer.style.opacity = '1';
-        layer.style.willChange = '';
-        tabTransitionInFlight = false;
-      });
-    };
+    );
     surface.addEventListener('pointerdown', event => {
-      if (event.button !== undefined && event.button !== 0) return;
-      if (event.isPrimary === false || state.fullPlayer || state.queueSheetOpen || $('#account-overlay').classList.contains('is-open')) return;
-      if (state.playlist || state.playlistLoading || state.playlistError || $('#app').classList.contains('keyboard-open')) return;
-      if (nativeKeyboardVisible !== false && document.activeElement && document.activeElement.matches('input,textarea,select,[contenteditable="true"]')) return;
-      if (blockedTarget(event.target) || !inGestureArea(event)) return;
-      tabTransitionGeneration += 1;
-      tabTransitionInFlight = false;
-      removeTabGhosts();
-      const layer = tabMotionLayer(content);
-      cancelSpring(layer);
-      setMotionPosition(layer, 0, 0);
-      layer.style.opacity = '1';
+      if (event.button !== 0 || event.isPrimary === false || state.fullPlayer || state.queueSheetOpen) return;
+      if (state.playlist || state.playlistLoading || state.playlistError || surface.classList.contains('keyboard-open')) return;
+      if (!viewport.contains(event.target) || blockedTarget(event.target)) return;
+      if (nativeKeyboardVisible !== false && document.activeElement?.matches('input,textarea,select,[contenteditable="true"]')) return;
       tabGesture = {
         pointerId:event.pointerId, axis:'pending', startX:event.clientX, startY:event.clientY,
-        width:content.clientWidth || window.innerWidth || 1, startTarget:event.target, samples:[{x:event.clientX,y:event.clientY,t:performance.now()}]
+        width:stage.clientWidth, startTarget:event.target, samples:[{x:event.clientX,y:event.clientY,t:performance.now()}]
       };
-      layer.style.willChange = 'transform';
     });
     surface.addEventListener('pointermove', event => {
-      if (!tabGesture || tabGesture.pointerId !== event.pointerId) return;
-      const dx = event.clientX - tabGesture.startX; const dy = event.clientY - tabGesture.startY;
-      if (tabGesture.axis === 'pending') {
-        if (Math.max(Math.abs(dx),Math.abs(dy)) < 10) return;
-        if (Math.abs(dx) > Math.abs(dy) * 1.12) {
-          tabGesture.axis = 'horizontal';
-          if (surface.setPointerCapture) surface.setPointerCapture(event.pointerId);
-        } else if (Math.abs(dy) > Math.abs(dx) * 1.12) {
-          tabGesture = null;
-          settleHome(0);
-          return;
-        } else return;
+      const gesture = tabGesture;
+      if (!gesture || gesture.pointerId !== event.pointerId) return;
+      const dx = event.clientX - gesture.startX, dy = event.clientY - gesture.startY;
+      const width = gesture.width;
+      if (gesture.axis === 'pending') {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
+        if (Math.abs(dy) > Math.abs(dx) * 1.12) { tabGesture = null; return; }
+        if (Math.abs(dx) <= Math.abs(dy) * 1.12) return;
+        gesture.axis = 'horizontal';
+        gesture.origin = tabTransitionInFlight ? cancelSpring(stage).x : -tabOrder.indexOf(state.tab) * width;
+        ++tabTransitionGeneration;
+        tabTransitionInFlight = false;
+        surface.setPointerCapture(event.pointerId);
       }
-      if (tabGesture.axis !== 'horizontal') return;
       event.preventDefault();
-      const width = tabGesture.width;
-      const index = tabOrder.indexOf(state.tab);
-      let x = dx;
-      const atBoundary = (x > 0 && index === 0) || (x < 0 && index === tabOrder.length - 1);
-      if (atBoundary) {
-        const sign = Math.sign(x); const distance = Math.abs(x);
-        x = sign * (width * 0.18) * (1 - Math.exp(-distance / (width * 0.18)));
-      } else x = Math.max(-width, Math.min(width, x));
-      sampleGesture(tabGesture,event.clientX,event.clientY);
-      positionTabPreview(tabGesture, content, x);
-      setMotionPosition(tabMotionLayer(content),x,0);
+      const x = gesture.origin + dx;
+      const edge = Math.min(0, Math.max(-(tabOrder.length - 1) * width, x));
+      const stretch = width * .18;
+      const offset = x === edge ? x : edge + Math.sign(x - edge) * stretch * (1 - Math.exp(-Math.abs(x - edge) / stretch));
+      sampleGesture(gesture,event.clientX,event.clientY);
+      setMotionPosition(stage, offset, 0);
     }, { passive:false });
     const finish = (event, cancelled) => {
       if (!tabGesture || tabGesture.pointerId !== event.pointerId) return;
       const gesture = tabGesture; tabGesture = null;
+      if (gesture.axis !== 'horizontal') return;
+      if (cancelled) { settleTab(0); return; }
       const dx = event.clientX - gesture.startX;
       const last = gesture.samples[gesture.samples.length - 1];
       const velocityX = performance.now() - last.t < 110 ? gestureVelocity(gesture.samples, 'x') : 0;
-      if (cancelled || gesture.axis !== 'horizontal') {
-        settleHome(0, gesture);
-        return;
-      }
       if (Math.abs(dx) > 10) {
         suppressClickUntil = Date.now() + 450;
         suppressClickTarget = gesture.startTarget;
       }
-      const index = tabOrder.indexOf(state.tab);
-      const width = gesture.width;
-      const projected = dx + projectedTravel(velocityX,0.994);
-      const threshold = Math.max(64,width * 0.23);
-      const direction = projected < -threshold ? 1 : projected > threshold ? -1 : 0;
-      const destinationIndex = index + direction;
-      if (direction && gesture.preview && gesture.preview.dataset.tab === tabOrder[destinationIndex]) {
-        navigateTab(tabOrder[destinationIndex],direction,velocityX);
-      } else settleHome(velocityX, gesture);
-      setTimeout(() => {
-        if (Date.now() >= suppressClickUntil) {
-          suppressClickUntil = 0;
-          suppressClickTarget = null;
-        }
-      },470);
+      const projected = dx + projectedTravel(velocityX, .994);
+      const direction = Math.sign(dx);
+      const next = tabOrder[tabOrder.indexOf(state.tab) - direction];
+      if (next && direction * projected > Math.max(64, gesture.width * .23)) {
+        changeTab(next, { velocity: velocityX });
+      } else settleTab(velocityX);
       event.preventDefault();
     };
     surface.addEventListener('pointerup', event => finish(event,false));
@@ -4844,10 +4679,15 @@
     window.addEventListener('blur', () => {
       if (tabGesture) finish(tabGesture, true);
     });
-    content.addEventListener('scroll', () => {
-      syncTabHeader(content);
-      if (!tabTransitionInFlight && !state.playlist && !state.playlistLoading && !state.playlistError) state.tabScrollTop[state.tab] = content.scrollTop;
-    }, { passive:true });
+    window.addEventListener('resize', () => {
+      if (tabTransitionInFlight || tabGesture) { resetTabPosition(); refreshTabPages(); }
+    });
+    stage.addEventListener('scroll', event => {
+      const root = event.target;
+      if (root.id !== 'tab-content') return;
+      root.parentElement.classList.toggle('is-over-cover', root.hasAttribute('data-reel') && root.scrollTop <= 40);
+      syncTabHeader(root);
+    }, { passive:true, capture:true });
     surface.addEventListener('click', event => {
       if (Date.now() >= suppressClickUntil) {
         suppressClickUntil = 0;
@@ -4905,8 +4745,7 @@
     const content = $('#mini-track-content'); const viewport = $('#mini-track-viewport');
     if (!content || !viewport || !state.media.track) return;
     cancelMiniHandoff(false);
-    const oldTrack = state.media.track;
-    const oldKey = `${state.media.source}:${oldTrack.id}:${oldTrack.provider}`;
+    const oldKey = favoriteTrackKey(state.media.track);
     const generation = ++miniHandoffGeneration;
     const pendingHandoff = { oldKey, direction, velocityX:Number(velocityX)||0, timeout:0 };
     pendingMiniHandoff = pendingHandoff;
@@ -5067,7 +4906,7 @@
   }
 
   function bindEvents() {
-    $$('.tab-item').forEach(button => button.addEventListener('click',() => navigateTab(button.dataset.tab,undefined,undefined,true)));
+    $$('.tab-item').forEach(button => button.addEventListener('click',() => navigateTab(button.dataset.tab, true)));
     $('#account-open').addEventListener('click',() => openAccount());
     $('#account-close').addEventListener('click',closeAccount); $('#account-scrim').addEventListener('click',closeAccount);
     $('#netease-login').addEventListener('click',() => { $('#netease-login-panel').hidden = !$('#netease-login-panel').hidden; });
@@ -5089,8 +4928,8 @@
     installQueueVirtualization();
     installPlayerPanelSwipe();
     installPlayerExpansion();
-    installSheetDrag($('#queue-sheet-handle'), $('#queue-sheet'), $('#queue-scrim'), () => state.queueSheetOpen, closeQueueSheet);
-    installSheetDrag($('#track-actions-handle'), $('#track-actions-sheet'), $('#track-actions-scrim'), () => !!trackActions, closeTrackActions);
+    installSheetDrag($('#queue-sheet-handle'), 'queue', () => queueSheetGeneration, closeQueueSheet);
+    installSheetDrag($('#track-actions-handle'), 'track-actions', () => trackActionsSheetGeneration, closeTrackActions);
     $('#track-actions-close').addEventListener('click',() => closeTrackActions());
     $('#track-actions-scrim').addEventListener('click',() => closeTrackActions());
     for (const button of [$('#mini-like'), $('#player-like'), $('#standby-like')]) {
@@ -5125,11 +4964,12 @@
     $('#player-track-more').addEventListener('click',() => { if (state.media.track) openTrackActions(state.media.track); });
     $$('.view-switch').forEach(button => button.addEventListener('click',() => showPlayerPanel(button.dataset.playerView)));
     $('#lyrics-translation-toggle').addEventListener('click',toggleLyricsTranslation);
-    $('#tab-content').addEventListener('click',event => {
+    $('#tab-viewport').addEventListener('click',event => {
       const search = event.target.closest('[data-search-term]');
       if (search) { state.searchQuery=search.dataset.searchTerm; navigateTab('search'); runSearch(state.searchQuery); }
     });
-    onSeek(); installSheetGesture();
+    onSeek();
+    installSheetDrag($('#player-grab-area'), 'player', () => playerGeneration, closePlayer);
     document.addEventListener('visibilitychange',() => {
       if (!document.hidden) { pollMediaState(); refreshAuth(); }
     });
@@ -5167,6 +5007,7 @@
     if (!nativeReady()) setMessage('请在 YesPlayMusic Android 应用中使用。浏览器预览不会伪造账号或播放状态。',false);
     else {
       refreshAuth().then(() => { loadHome(); if (state.tab === 'library') loadLibrary(); });
+      loadRecentHistory(false, 20);
       pollMediaState();
       if (!state.polling) { state.polling=true; setInterval(pollMediaState,300); }
     }

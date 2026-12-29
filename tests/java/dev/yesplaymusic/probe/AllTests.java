@@ -17,6 +17,7 @@ public final class AllTests {
         PlaylistTrackOrderTest.run();
         QQMatchTest.run();
         QQSourceTest.run();
+        RecordingCacheTest.run();
         RecentPlaybackStoreTest.run();
         StreamQualityTest.run();
         TrackTest.run();

@@ -43,6 +43,8 @@ public final class MusicApi {
     private static final int CONNECT_TIMEOUT_MS = 9_000;
     private static final int READ_TIMEOUT_MS = 12_000;
     private static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+    private static final int CATALOG_SEARCH_LIMIT = 5;
+    private static final int NAMED_VERSION_SEARCH_LIMIT = 20;
     private static volatile MusicApi instance;
 
     private final Context appContext;
@@ -1216,27 +1218,95 @@ public final class MusicApi {
         }
     }
 
-    /** Finds the NetEase version of a QQ catalog song for playlists or cross-source playback. */
-    JSONObject matchNeteaseTrack(Track track) throws Exception {
-        if (track == null) return new JSONObject().put("code", 200).put("matched", false);
-        JSONObject args = new JSONObject()
-                .put("title", track.title)
-                .put("qqOriginalTitle", track.qqOriginalTitle)
-                .put("artist", track.artist)
-                .put("album", track.album)
-                .put("artistAliases", ArtistAliases.toJsonArray(track.artistAliases))
-                .put("artistMembers", ArtistAliases.membersToJson(track.artistMembers))
-                .put("duration", track.duration);
-        return matchTrack(args);
+    /** Finds the NetEase recording for playback after an optional earlier ID failed. */
+    PlaybackMatch matchNeteaseId(Track track, String excludedId) throws Exception {
+        return matchNeteaseId(track, excludedId, this::searchNeteaseSongs,
+                (id, song) -> QQSource.confirmRelease(id, song, neteaseDetail(id), track,
+                        QQSource.get(appContext).songDetail(track.effectiveQqMid())) != null);
+    }
+
+    interface PlaybackSearch {
+        JSONArray search(String query, int limit) throws Exception;
+    }
+
+    interface ReleaseCheck {
+        boolean confirm(String id, QQMatch.Song song) throws Exception;
+    }
+
+    static PlaybackMatch matchNeteaseId(Track track, String excludedId, PlaybackSearch search, ReleaseCheck check) throws Exception {
+        QQMatch.Song target = QQMatch.Song.of(track);
+        int limit = target.hasNamedVersion() ? NAMED_VERSION_SEARCH_LIMIT : CATALOG_SEARCH_LIMIT;
+        SongCandidates candidates = new SongCandidates(query -> search.search(query, limit), excludedId, limit);
+        QQMatch.Selection<JSONObject> found = matchNeteaseSongs(target, candidates);
+        if (!found.matches.isEmpty()) return new PlaybackMatch(found.matches.get(0).optString("id"), true);
+        JSONObject release = found.releaseToCheck();
+        if (release != null && check.confirm(release.optString("id"), neteaseSearchSong(release))) {
+            return new PlaybackMatch(release.optString("id"), true);
+        }
+        if (!candidates.excludedId.isEmpty() || !target.hasNamedVersion()) return null;
+
+        String titleQuery = target.title.trim();
+        if (!candidates.byKeyword.containsKey(titleQuery)) {
+            List<JSONObject> chosen = QQMatch.select(target, candidates.forKeyword(titleQuery), MusicApi::neteaseSearchSong, true);
+            if (!chosen.isEmpty()) return new PlaybackMatch(chosen.get(0).optString("id"), true);
+        }
+        JSONObject unique = QQMatch.uniqueVersion(target, candidates.distinct(), MusicApi::neteaseSearchSong);
+        return unique == null ? null : new PlaybackMatch(unique.optString("id"), false);
+    }
+
+    static final class PlaybackMatch {
+        final String id;
+        final boolean verified;
+
+        PlaybackMatch(String id, boolean verified) {
+            this.id = id;
+            this.verified = verified;
+        }
+    }
+
+    boolean verifyCachedNeteaseTrack(Track track, String id) throws Exception {
+        JSONObject detail = neteaseDetail(id);
+        return matchesNeteaseDetail(track, id, detail, (key, song) -> QQSource.confirmRelease(key, song, detail,
+                track, QQSource.get(appContext).songDetail(track.effectiveQqMid())) != null);
+    }
+
+    static boolean matchesNeteaseDetail(Track track, String id, JSONObject detail, ReleaseCheck check) throws Exception {
+        if (detail == null) return false;
+        QQMatch.Song song = neteaseSong(detail, "artists", "album", "duration");
+        QQMatch.Selection<QQMatch.Song> found = QQMatch.rank(QQMatch.Song.of(track), Collections.singletonList(song), s -> s, true);
+        return !found.matches.isEmpty() || (found.releaseToCheck() != null && check.confirm(id, song));
+    }
+
+    JSONObject neteaseDetail(String id) throws Exception {
+        return neteaseDetail(id, songDetails(new JSONObject().put("id", id)));
+    }
+
+    static JSONObject neteaseDetail(String id, JSONObject response) throws Exception {
+        int code = response.getInt("code");
+        if (code == 301 || code == 401) {
+            throw new ResolveException("netease_auth_expired", "网易云登录已失效，请重新登录", "detail=" + code);
+        }
+        if (code == -462 || code == 400 || code == 405 || code == 429) {
+            throw new ResolveException("netease_rate_limited", "网易云请求受限，请稍后重试", "detail=" + code);
+        }
+        if (code != 200) throw apiError("读取网易云歌曲详情失败", response);
+        JSONArray songs = response.getJSONArray("songs");
+        for (int i = 0; i < songs.length(); i++) {
+            JSONObject song = songs.getJSONObject(i);
+            if (id.equals(song.optString("id"))) return song;
+        }
+        return null;
     }
 
     /** Finds the NetEase version of a QQ catalog song so it can be added to a NetEase playlist. */
     private JSONObject matchTrack(JSONObject args) throws Exception {
-        return matchTrack(args, keyword -> {
-            JSONObject response = search(new JSONObject().put("keywords", keyword).put("type", 1).put("limit", 5));
-            JSONObject result = response.optJSONObject("result");
-            return result == null ? null : result.optJSONArray("songs");
-        });
+        return matchTrack(args, query -> searchNeteaseSongs(query, CATALOG_SEARCH_LIMIT));
+    }
+
+    private JSONArray searchNeteaseSongs(String keyword, int limit) throws Exception {
+        JSONObject response = search(new JSONObject().put("keywords", keyword).put("type", 1).put("limit", limit));
+        JSONObject result = response.optJSONObject("result");
+        return result == null ? null : result.optJSONArray("songs");
     }
 
     interface SongSearch {
@@ -1258,14 +1328,7 @@ public final class MusicApi {
                 ArtistAliases.membersFromJson(args.optJSONArray("artistMembers")),
                 duration, args.optString("qqOriginalTitle", ""));
 
-        String primary = QQMatch.keyword(title, artist);
-        List<JSONObject> chosen = selectNeteaseSongs(target, search, primary);
-        if (chosen.isEmpty()) {
-            String fallback = QQMatch.fallbackKeyword(title, artist);
-            if (!fallback.isEmpty() && !fallback.equals(primary)) {
-                chosen = selectNeteaseSongs(target, search, fallback);
-            }
-        }
+        List<JSONObject> chosen = matchNeteaseSongs(target, new SongCandidates(search, "", CATALOG_SEARCH_LIMIT)).matches;
         if (chosen.isEmpty()) {
             return new JSONObject().put("code", 200).put("matched", false);
         }
@@ -1281,32 +1344,70 @@ public final class MusicApi {
                 .put("duration", best.optLong("dt"));
     }
 
-    private static List<JSONObject> selectNeteaseSongs(QQMatch.Song target, SongSearch search, String query)
+    private static QQMatch.Selection<JSONObject> matchNeteaseSongs(QQMatch.Song target, SongCandidates candidates)
             throws Exception {
-        if (Thread.currentThread().isInterrupted()) throw new InterruptedException("catalog search cancelled");
-        JSONArray songs = search.search(query);
-        if (Thread.currentThread().isInterrupted()) throw new InterruptedException("catalog search cancelled");
-        if (songs == null || songs.length() == 0) return Collections.emptyList();
-        List<JSONObject> candidates = new ArrayList<>();
-        for (int i = 0; i < songs.length() && candidates.size() < 5; i++) {
-            JSONObject song = songs.optJSONObject(i);
-            if (song != null && NetEaseAuthState.hasPositiveUserId(song.optString("id"))) {
-                candidates.add(song);
+        String primary = QQMatch.keyword(target.title, target.artist);
+        QQMatch.Selection<JSONObject> chosen = QQMatch.rank(target, candidates.forKeyword(primary), MusicApi::neteaseSearchSong, true);
+        if (chosen.matches.isEmpty()) {
+            String fallback = QQMatch.fallbackKeyword(target.title, target.artist);
+            if (!fallback.equals(primary)) {
+                candidates.forKeyword(fallback);
+                return QQMatch.rank(target, candidates.distinct(), MusicApi::neteaseSearchSong, true);
             }
         }
-        return QQMatch.select(target, candidates, MusicApi::neteaseSong, true);
+        return chosen;
     }
 
-    private static QQMatch.Song neteaseSong(JSONObject song) {
-        JSONArray artists = song.optJSONArray("ar");
-        JSONObject al = song.optJSONObject("al");
+    private static final class SongCandidates {
+        private final SongSearch search;
+        private final String excludedId;
+        private final int limit;
+        private final Map<String, List<JSONObject>> byKeyword = new LinkedHashMap<>();
+
+        SongCandidates(SongSearch search, String excludedId, int limit) {
+            this.search = search;
+            this.excludedId = excludedId;
+            this.limit = limit;
+        }
+
+        List<JSONObject> distinct() {
+            Map<String, JSONObject> byId = new LinkedHashMap<>();
+            for (List<JSONObject> hits : byKeyword.values()) {
+                for (JSONObject hit : hits) byId.putIfAbsent(hit.optString("id"), hit);
+            }
+            return new ArrayList<>(byId.values());
+        }
+
+        List<JSONObject> forKeyword(String query) throws Exception {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException("catalog search cancelled");
+            JSONArray songs = search.search(query);
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException("catalog search cancelled");
+            List<JSONObject> candidates = new ArrayList<>();
+            for (int i = 0; songs != null && i < songs.length() && candidates.size() < limit; i++) {
+                JSONObject song = songs.optJSONObject(i);
+                if (song == null) continue;
+                String id = song.optString("id");
+                if (NetEaseAuthState.hasPositiveUserId(id) && !excludedId.equals(id)) candidates.add(song);
+            }
+            byKeyword.put(query, candidates);
+            return candidates;
+        }
+    }
+
+    private static QQMatch.Song neteaseSearchSong(JSONObject song) {
+        return neteaseSong(song, "ar", "al", "dt");
+    }
+
+    static QQMatch.Song neteaseSong(JSONObject song, String artistKey, String albumKey, String durationKey) {
+        JSONArray artists = song.optJSONArray(artistKey);
+        JSONObject album = song.optJSONObject(albumKey);
         return new QQMatch.Song(
                 song.optString("name", ""),
                 artistNames(artists),
-                al == null ? "" : al.optString("name", ""),
+                album == null ? "" : album.optString("name", ""),
                 Collections.emptyList(),
                 ArtistAliases.membersFromArtists(artists),
-                song.optLong("dt", 0L));
+                song.optLong(durationKey, 0L));
     }
 
     private static JSONArray artistRefs(JSONArray artists) throws JSONException {

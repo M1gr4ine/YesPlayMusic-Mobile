@@ -5,237 +5,276 @@ import static dev.yesplaymusic.probe.Check.that;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.regex.Pattern;
 
+/** Checks recording identity separately from playback-only substitutes. */
 final class QQMatchTest {
     private QQMatchTest() {}
 
     static void run() {
         titleAndVersionMatching();
         keywords();
-        selection();
+        durationSelection();
+        rankingAndCredits();
+        conflictingVersions();
+        conflictingLanguages();
+        translatedTitles();
     }
 
     private static void titleAndVersionMatching() {
-        that(QQMatch.sameRecordingTitle("晴天", "晴天"), "exact title matches");
-        that(QQMatch.sameRecordingTitle("夜 曲", "夜曲"), "whitespace is ignored");
-        that(QQMatch.sameRecordingTitle("千本桜", "千本樱"), "shinjitai folds to simplified");
-        that(QQMatch.sameRecordingTitle("帰ろう", "帰ろう (乘风归去)"), "CJK translation subtitle matches");
-        that(QQMatch.sameRecordingTitle("FML", "FML (Explicit)"), "Explicit marker is benign");
-        that(QQMatch.sameRecordingTitle("Song", "Song (Remastered Version)"), "Remastered Version is benign");
-        that(QQMatch.sameRecordingTitle("Song", "Song (Remastered 2011)"), "Remastered year is benign");
-        that(QQMatch.sameRecordingTitle("Bound 2", "Bound 2 (Album Version|Explicit)"),
-                "pipe-separated benign edition markers match");
+        for (String[] pair : new String[][]{
+                {"晴天", "晴天"}, {"夜 曲", "夜曲"}, {"千本桜", "千本樱"}, {"Alive", "Alive"},
+                {"帰ろう", "帰ろう (乘风归去)"}, {"帰ろう", "帰ろう (乘风归去|Explicit)"},
+                {"Psycho, Pt. 2", "Psycho,Pt. 2 (Pt. 2|Explicit)"},
+                {"Psycho, Pt. 2", "Psycho (Pt. 2|Explicit)"},
+                {"粤语残片", "粤语残片"},
+                {"A Rusty Dream (from Cyberpunk: Edgerunners 2)", "A Rusty Dream"}
+        }) {
+            assertTitleMatch(pair[0], pair[1], true);
+        }
+        for (String[] pair : new String[][]{
+                {"FML", "Flashing Lights (Explicit)"}, {"花", "花火"}, {"FML", "My FML Life"},
+                {"Alive", "Alive (Live)"}, {"粤语残片", "粤语残片 (白话版)"},
+                {"粤语残片", "粤语残片 (国语版)"}, {"富士山下", "富士山下 (国语)"},
+                {"Song", "Song (Pt. 2)"}, {"Song", "Song (Part 2)"},
+                {"Psycho, Pt. 2", "Psycho, Pt. 2 (片段版)"}, {"Psycho, Pt. 2", "Psycho (Pt. 2) (Live)"}
+        }) {
+            assertTitleMatch(pair[0], pair[1], false);
+        }
 
-        that(!QQMatch.sameRecordingTitle("FML", "Flashing Lights (Explicit)"), "different song title is rejected");
-        that(!QQMatch.sameRecordingTitle("花", "花火"), "short CJK title is not a substring");
-        that(!QQMatch.sameRecordingTitle("FML", "My FML Life"), "short Latin title is not a substring");
-        that(QQMatch.sameRecordingTitle("Alive", "Alive"), "live inside a word is not a version tag");
-        that(!QQMatch.sameRecordingTitle("Alive", "Alive (Live)"), "live version tag is rejected");
-
+        String[] benignAnnotations = {"Explicit", "Clean", "Album Version", "Remastered Version", "Remastered 2011"};
+        for (String benign : benignAnnotations) assertTitleMatch("Song", "Song (" + benign + ")", true);
         for (String tag : new String[]{
                 "Live", "Remix", "Instrumental", "Acoustic", "Cover", "Flip", "Mix", "Edit", "Demo", "DJ",
-                "Slowed", "Nightcore", "Bootleg", "Mashup", "Karaoke", "Unplugged", "Acapella",
-                "HOOLIGANS VERSION", "现场", "現場", "翻唱", "伴奏", "純音樂", "演唱會", "清唱", "小樣", "混音", "加速", "降調"
+                "Slowed", "Nightcore", "Bootleg", "Mashup", "Karaoke", "Unplugged", "Acapella", "HOOLIGANS VERSION",
+                "现场", "現場", "翻唱", "伴奏", "純音樂", "演唱會", "清唱", "小樣", "混音", "加速", "降調",
+                "女版", "男版", "白话版", "国语版", "普通话版", "粤语版", "片段版", "民谣版",
+                "DJ Solstice晦朔版", "白话", "國語", "粵語"
         }) {
-            that(!QQMatch.sameRecordingTitle("CARNIVAL", "CARNIVAL (" + tag + ")"),
-                    "version variant rejected: " + tag);
+            String edition = "Song (" + tag + ")";
+            assertTitleMatch("Song", edition, false);
+            for (String benign : benignAnnotations) {
+                for (String group : Arrays.asList(tag + "|" + benign, benign + "|" + tag)) {
+                    String decorated = "Song (" + group + ")";
+                    assertTitleMatch(edition, decorated, true);
+                    assertTitleMatch("Song", decorated, false);
+                }
+            }
+        }
+        assertTitleMatch("Bound 2", "Bound 2 (Album Version|Explicit)", true);
+
+        for (String tag : Arrays.asList("remix", "live", "mix", "dj")) {
+            for (String adjacent : Arrays.asList("歌手" + tag, tag + "歌手")) {
+                assertTitleMatch("Song", "Song (" + adjacent + ")", false);
+                that(QQMatch.LATIN_TAG.matcher(adjacent).find(), "version tag at Han boundary: " + adjacent);
+            }
+            that(!QQMatch.LATIN_TAG.matcher("x" + tag + "2").find(), "ASCII word still shields tag: " + tag);
         }
 
-        for (String variant : new String[]{
-                "女版", "男版", "白话版", "国语版", "普通话版", "粤语版", "片段版", "民谣版", "DJ Solstice晦朔版", "白话", "國語", "粵語"
+        for (String attribution : new String[]{
+                "from Soundtrack", "feat. B", "ft. B", "featuring B", "with B",
+                "prod. Metro", "prod by Metro", "theme from Series", "Original Soundtrack", "OST"
         }) {
-            that(!QQMatch.sameRecordingTitle("最后派对", "最后派对 (" + variant + ")"),
-                    "language/vocal variant rejected: " + variant);
+            assertTitleMatch("Song", "Song (" + attribution + ")", true);
+            assertTitleMatch("Song", "Song (" + attribution + " Live)", false);
+            assertTitleMatch("Song", "Song (" + attribution + ") (Remix)", false);
         }
-        that(QQMatch.sameRecordingTitle("粤语残片", "粤语残片"), "title containing 粤语 matches itself");
-        that(!QQMatch.sameRecordingTitle("粤语残片", "粤语残片 (白话版)"), "粤语残片 rejects 白话版");
-        that(!QQMatch.sameRecordingTitle("粤语残片", "粤语残片 (国语版)"), "粤语残片 rejects 国语版");
-        that(!QQMatch.sameRecordingTitle("富士山下", "富士山下 (国语)"), "language tag mismatch is rejected");
+    }
 
-        // QQ joins subtitles into one bracket: "(Pt. 2|Explicit)", "(中文译名|Explicit)".
-        that(QQMatch.sameRecordingTitle("Psycho, Pt. 2", "Psycho,Pt. 2 (Pt. 2|Explicit)"),
-                "a bracket repeating the title's own ending plus Explicit is ignored");
-        that(QQMatch.sameRecordingTitle("Psycho, Pt. 2", "Psycho (Pt. 2|Explicit)"),
-                "a subtitle segment that completes the title is kept and matches");
-        that(QQMatch.sameRecordingTitle("帰ろう", "帰ろう (乘风归去|Explicit)"),
-                "translation and Explicit segments are both ignored");
-        that(!QQMatch.sameRecordingTitle("Song", "Song (Pt. 2)"), "an extra part number is a different song");
-        that(!QQMatch.sameRecordingTitle("Song", "Song (Part 2)"), "an extra part name is a different song");
-        that(!QQMatch.sameRecordingTitle("Psycho, Pt. 2", "Psycho, Pt. 2 (片段版)"), "片段版 is still rejected");
-        that(!QQMatch.sameRecordingTitle("Psycho, Pt. 2", "Psycho (Pt. 2) (Live)"), "Live is still rejected");
-        that(!QQMatch.sameRecordingTitle("Song", "Song (Live|Explicit)"), "a version tag inside a pipe group is kept");
-
-        // CJK adjacent to Latin version tags must still be recognized (including under Unicode/ICU \b semantics).
-        that(!QQMatch.sameRecordingTitle("K歌之王", "K歌之王 (陈君豪Remix)"),
-                "CJK glued to Remix is rejected");
-        that(!QQMatch.sameRecordingTitle("Song", "Song (周杰伦live)"),
-                "CJK glued to live is rejected");
-        that(!QQMatch.sameRecordingTitle("Song", "Song (DJ阿若mix)"),
-                "CJK glued to DJ/mix is rejected");
-        that(Pattern.compile(QQMatch.LATIN_TAG.pattern(), Pattern.UNICODE_CHARACTER_CLASS)
-                        .matcher("陈君豪remix").find(),
-                "LATIN_TAG matches remix next to Han chars even under UNICODE_CHARACTER_CLASS");
-
-        // Attribution and soundtrack annotations are ignored unless they carry a version tag.
-        that(QQMatch.sameRecordingTitle("A Rusty Dream (from Cyberpunk: Edgerunners 2)", "A Rusty Dream"),
-                "(from ...) attribution is ignored");
-        that(QQMatch.sameRecordingTitle("Song (feat. B)", "Song"),
-                "(feat. ...) collaboration annotation is ignored");
-        that(QQMatch.sameRecordingTitle("Song (prod. Metro)", "Song"),
-                "(prod. ...) annotation is ignored");
-        that(QQMatch.sameRecordingTitle("Song (Original Soundtrack)", "Song")
-                        && QQMatch.sameRecordingTitle("Song (OST)", "Song"),
-                "soundtrack/OST annotations are ignored");
-        that(!QQMatch.sameRecordingTitle("Song (feat. B) (Remix)", "Song"),
-                "(feat. B) (Remix) is still rejected");
-        that(!QQMatch.sameRecordingTitle("Song (from X Live)", "Song"),
-                "(from X Live) is still rejected");
-        that(!QQMatch.sameRecordingTitle("Song (feat. B Remix)", "Song"),
-                "(feat. B Remix) is still rejected");
+    private static void assertTitleMatch(String left, String right, boolean matches) {
+        that(QQMatch.sameRecordingTitle(left, right) == matches
+                        && QQMatch.sameRecordingTitle(right, left) == matches,
+                "recording-title match should be " + matches + " in both directions: " + left + " / " + right);
     }
 
     private static void keywords() {
         that("Song - Artist A / Artist B".equals(QQMatch.keyword("Song", "Artist A / Artist B")),
                 "UNM keyword joins title and artists with hyphen");
         that("Song".equals(QQMatch.keyword("Song", "")), "keyword without artist keeps title");
-        that("FML - Kanye West".equals(QQMatch.fallbackKeyword("FML (Explicit)", "Kanye West / The Weeknd")),
-                "fallback strips benign Explicit and keeps first artist");
-        that("Famous - Ye".equals(QQMatch.fallbackKeyword("Famous (Explicit)", "Ye (侃爷)")),
-                "fallback strips bracketed artist alias");
-        that("Bound 2 - Kanye West".equals(
-                        QQMatch.fallbackKeyword("Bound 2 (Album Version|Explicit)", "Kanye West / Charlie Wilson")),
-                "fallback strips pipe-separated benign markers");
-        that("Famous (Live) - Ye".equals(QQMatch.fallbackKeyword("Famous (Live)", "Ye (侃爷)")),
-                "fallback preserves non-benign Live marker");
-        that("CARNIVAL (HOOLIGANS VERSION) - ¥$".equals(
-                        QQMatch.fallbackKeyword("CARNIVAL (HOOLIGANS VERSION)", "¥$ / Kanye West / Ty Dolla $ign")),
-                "fallback preserves non-benign version tag");
-        that("Back In Black - AC/DC".equals(QQMatch.fallbackKeyword("Back In Black", "AC/DC")),
-                "fallback keeps single artist containing an unspaced slash");
+        for (String[] row : new String[][]{
+                {"FML (Explicit)", "Kanye West / The Weeknd", "FML - Kanye West"},
+                {"Famous (Explicit)", "Ye (侃爷)", "Famous - Ye"},
+                {"Bound 2 (Album Version|Explicit)", "Kanye West / Charlie Wilson", "Bound 2 - Kanye West"},
+                {"Famous (Live)", "Ye (侃爷)", "Famous (Live) - Ye"},
+                {"CARNIVAL (HOOLIGANS VERSION)", "¥$ / Kanye West / Ty Dolla $ign", "CARNIVAL (HOOLIGANS VERSION) - ¥$"},
+                {"Back In Black", "AC/DC", "Back In Black - AC/DC"}
+        }) {
+            that(row[2].equals(QQMatch.fallbackKeyword(row[0], row[1])), "fallback keyword: " + row[2]);
+        }
     }
 
-    private static void selection() {
-        // Duration tier: <= 5s beats unknown duration; known mismatched duration is never selected.
-        QQMatch.Song far = song("Song", "Artist", 120_000);
-        QQMatch.Song unknown = song("Song", "Artist", 0);
-        QQMatch.Song near = song("Song", "Artist", 242_000);
-        List<QQMatch.Song> pool = Arrays.asList(far, unknown, near);
+    private static void durationSelection() {
+        QQMatch.Song preview = song("Song", "Artist", 30_000);
+        QQMatch.Song full = song("Song", "Artist", 210_000);
+        that(select(song("Song", "Artist", 0), Arrays.asList(preview, full)).equals(Collections.singletonList(full)),
+                "an absent target duration cannot make a 30-second preview eligible");
+        that(select(preview, Collections.singletonList(preview)).equals(Collections.singletonList(preview)),
+                "a catalog track whose duration is 30 seconds can match a 30-second recording");
+        // Both signs exercise each documented tolerance boundary. The input is in reverse tier order.
+        for (long[] limits : new long[][]{{100_000, 10_000}, {150_000, 15_000}, {240_000, 15_000}}) {
+            long duration = limits[0];
+            for (int sign : new int[]{-1, 1}) {
+                QQMatch.Song unknown = song("Song", "Artist", 0);
+                QQMatch.Song near = song("Song", "Artist", duration + sign * 5_000);
+                QQMatch.Song drift = song("Song", "Artist", duration + sign * limits[1]);
+                QQMatch.Song pastDrift = song("Song", "Artist", duration + sign * (limits[1] + 1));
+                List<QQMatch.Song> pool = Arrays.asList(preview, pastDrift, unknown, drift, near);
+                that(select(song("Song", "Artist", duration), pool).equals(Arrays.asList(near, drift, unknown)),
+                        "exact, drift and unknown duration tiers: " + duration + " / " + sign);
+            }
+        }
+        for (long[] durations : new long[][]{{65_500, 60_000}, {60_000, 65_500}, {65_499, 59_999}, {59_999, 65_499}}) {
+            QQMatch.Song target = song("Song", "Artist", durations[0]);
+            QQMatch.Song hit = song("Song", "Artist", durations[1]);
+            that(!select(target, Collections.singletonList(hit)).isEmpty() == (Math.min(durations[0], durations[1]) == 60_000),
+                    "both recordings must meet the one-minute drift floor: " + Arrays.toString(durations));
+        }
+        QQMatch.Song shorter = song("Song", "Artist", 100_000);
+        QQMatch.Song longer = song("Song", "Artist", 111_000);
+        that(select(shorter, Collections.singletonList(longer)).isEmpty()
+                        && select(longer, Collections.singletonList(shorter)).equals(Collections.singletonList(shorter)),
+                "the drift percentage is relative to the target duration");
 
-        List<QQMatch.Song> matched = QQMatch.select(song("Song", "Artist", 240_000), pool, s -> s, false);
-        that(matched.equals(Arrays.asList(near, unknown)),
-                "duration match beats unknown duration and excludes known mismatch");
-        that(QQMatch.select(song("Song", "Artist", 400_000), pool, s -> s, false)
-                        .equals(Collections.singletonList(unknown)),
-                "unknown duration acts as fallback when all known durations mismatch");
-        that(QQMatch.select(song("Song", "Artist", 0), pool, s -> s, false).equals(pool),
-                "unknown expected duration accepts title-matching candidates in order");
-        that(QQMatch.select(song("Song", "Artist", 240_000), Collections.singletonList(far), s -> s, false).isEmpty(),
-                "known mismatched duration alone is never selected");
-        that(QQMatch.select(song("Song", "Artist", 240_000),
-                        Collections.singletonList(song("Song", "Artist", 245_000)), s -> s, false).size() == 1,
-                "5-second boundary is accepted");
+    }
 
-        // Same-master drift: both at least 60s, gap at most 15s and at most 10% of the original.
-        QQMatch.Song drift = song("Song", "Artist", 250_000);
-        that(QQMatch.select(song("Song", "Artist", 240_000), Arrays.asList(drift, unknown, near), s -> s, false)
-                        .equals(Arrays.asList(near, drift, unknown)),
-                "within-5s beats same-master drift, which beats unknown duration");
-        that(QQMatch.select(song("Song", "Artist", 240_000),
-                        Collections.singletonList(song("Song", "Artist", 255_000)), s -> s, false).size() == 1,
-                "15-second drift boundary is accepted");
-        that(QQMatch.select(song("Song", "Artist", 240_000),
-                        Collections.singletonList(song("Song", "Artist", 255_001)), s -> s, false).isEmpty(),
-                "beyond 15 seconds is rejected");
-        that(QQMatch.select(song("Song", "Artist", 100_000),
-                        Collections.singletonList(song("Song", "Artist", 110_000)), s -> s, false).size() == 1,
-                "10% drift boundary is accepted");
-        that(QQMatch.select(song("Song", "Artist", 100_000),
-                        Collections.singletonList(song("Song", "Artist", 110_001)), s -> s, false).isEmpty(),
-                "beyond 10% of the original is rejected");
-        that(QQMatch.select(song("Song", "Artist", 65_000),
-                        Collections.singletonList(song("Song", "Artist", 59_500)), s -> s, false).isEmpty(),
-                "a candidate under 60 seconds never gets drift tolerance");
-        that(QQMatch.select(song("粤语残片", "陈奕迅", 280_264),
-                        Collections.singletonList(song("粤语残片", "陈奕迅", 272_000)), s -> s, false).size() == 1,
-                "粤语残片 2019 remaster accepts the QQ master 8.3 seconds shorter");
+    private static void rankingAndCredits() {
+        QQMatch.Song target = song("Song", "Lead", "Studio Album", 222_400);
+        QQMatch.Song studio = song("Song", "Lead", "Studio Album", 222_000);
+        QQMatch.Song renamedLead = song("Song", "New Artist Name", "Studio Album", 222_000);
+        for (QQMatch.Song other : Arrays.asList(
+                song("Song", "Lead", "Anthology", 222_000),
+                song("Song", "Lead", "Studio Album", 211_000))) {
+            List<QQMatch.Song> expected = Arrays.asList(studio, other);
+            that(select(target, expected).equals(expected)
+                            && select(target, Arrays.asList(other, studio)).equals(expected),
+                    "a studio recording with all evidence ranks first regardless of provider order");
+        }
+        List<QQMatch.Song> tied = Arrays.asList(song("Song", "Lead", "Studio Album", 222_000), studio);
+        that(select(target, tied).equals(tied), "equal scores preserve provider order");
+        that(select(target, Collections.singletonList(renamedLead)).equals(Collections.singletonList(renamedLead)),
+                "album and close duration can establish an exact-title playback match for a renamed artist");
+        that(select(target, Arrays.asList(renamedLead, studio)).equals(Collections.singletonList(studio)),
+                "after finding a verified lead, a conflicting credit cannot become a fallback");
+        that(QQMatch.select(target, Arrays.asList(renamedLead, studio), s -> s, true)
+                        .equals(Collections.singletonList(studio)),
+                "a renamed artist needs a lead alias for an account mapping");
 
-        // FML must never be replaced by same-artist, similar-duration Flashing Lights; Ye (侃爷) still wins for playback.
-        QQMatch.Song fmlTarget = song("FML", "Kanye West / The Weeknd", 236_120);
-        QQMatch.Song flashing = song("Flashing Lights (Explicit)", "Ye", 237_000);
-        QQMatch.Song fmlQq = song("FML (Explicit)", "Ye (侃爷)", 236_000);
-        that(QQMatch.select(fmlTarget, Collections.singletonList(flashing), s -> s, false).isEmpty(),
-                "Flashing Lights cannot match FML");
-        that(QQMatch.select(fmlTarget, Arrays.asList(flashing, fmlQq), s -> s, false)
-                        .equals(Collections.singletonList(fmlQq)),
-                "playback accepts renamed Ye (侃爷) for Kanye West in QQ order");
+        QQMatch.Song duet = song("Song", "Lead / Guest", "Studio Album", 222_400);
+        QQMatch.Song wrongDuet = song("Song", "Other Lead / Guest", "Studio Album", 222_000);
+        for (boolean reverse : new boolean[]{false, true}) {
+            that(QQMatch.select(duet, Arrays.asList(wrongDuet, studio), s -> s, reverse)
+                            .equals(Collections.singletonList(studio)),
+                    "a shared guest cannot match two different lead artists");
+        }
 
-        // Famous excludes 30s preview; CARNIVAL rejects Acapella and HOOLIGANS VERSION.
-        QQMatch.Song famousPreview = song("Famous", "Kanye West / Rihanna", 30_000);
-        QQMatch.Song famousFull = song("Famous", "Ye (侃爷) / Rihanna", 195_000);
-        that(QQMatch.select(song("Famous", "Kanye West / Rihanna", 196_040),
-                        Arrays.asList(famousPreview, famousFull), s -> s, false)
-                        .equals(Collections.singletonList(famousFull)),
-                "30-second preview is excluded");
-        that(QQMatch.select(song("CARNIVAL", "¥$ / Kanye West / Ty Dolla $ign", 264_000),
-                        Arrays.asList(
-                                song("CARNIVAL (Acapella)", "¥$ / Ye (侃爷) / Ty Dolla $ign", 264_000),
-                                song("CARNIVAL (HOOLIGANS VERSION)", "¥$ / Ye (侃爷) / Ty Dolla $ign", 264_000)),
-                        s -> s, false).isEmpty(),
-                "Acapella and HOOLIGANS VERSION are rejected");
-
-        // Playback prefers overlapping artists (including folded CJK and carried aliases/members) over non-overlapping.
-        QQMatch.Song cover = song("晴天", "某翻唱", 269_000);
-        QQMatch.Song original = song("晴天", "周杰伦", 269_000);
-        that(QQMatch.select(song("晴天", "周杰伦", 269_000), Arrays.asList(cover, original), s -> s, false)
-                        .equals(Arrays.asList(original, cover)),
-                "overlapping artist moves ahead of non-overlapping candidate in the same duration tier");
-
-        QQMatch.Song sakanaction = new QQMatch.Song("新宝岛", "サカナクション", "",
-                Arrays.asList("Sakanaction", "鱼韵"), Collections.emptyList(), 305_000);
-        QQMatch.Song otherCover = song("新宝岛", "Cover", 305_000);
         QQMatch.Song aliasHit = song("新宝岛", "sakanaction", 305_000);
-        that(QQMatch.select(sakanaction, Arrays.asList(otherCover, aliasHit), s -> s, false).get(0) == aliasHit,
-                "track-carried artistAliases prioritize the matching candidate");
+        QQMatch.Song otherCover = song("新宝岛", "Cover", 305_000);
+        for (QQMatch.Song withAlias : Arrays.asList(
+                new QQMatch.Song("新宝岛", "サカナクション", "", Arrays.asList("Sakanaction", "鱼韵"),
+                        Collections.emptyList(), 305_000),
+                new QQMatch.Song("新宝岛", "サカナクション", "", Collections.emptyList(),
+                        Collections.singletonList(new ArtistAliases.Member("サカナクション", "artist1",
+                                Collections.singletonList("Sakanaction"))), 305_000))) {
+            List<QQMatch.Song> pool = Arrays.asList(otherCover, aliasHit);
+            that(select(withAlias, pool).equals(Collections.singletonList(aliasHit))
+                            && QQMatch.select(withAlias, pool, s -> s, true).equals(Collections.singletonList(aliasHit)),
+                    "track and member aliases match the original artist and exclude the cover");
+        }
+        for (String[] artists : new String[][]{
+                {"米津玄師", "米津玄师"}, {"藤井風", "藤井风"}, {"Lead / Guest", "Lead"},
+                {"鱼韵", "魚韵"}, {"¥$", "¥$"}
+        }) {
+            QQMatch.Song matching = song("Song", artists[1], 200_000);
+            that(QQMatch.select(song("Song", artists[0], 200_000), Collections.singletonList(matching), s -> s, true)
+                            .equals(Collections.singletonList(matching)), "real artist credit overlap: " + Arrays.toString(artists));
+        }
+        for (String artist : Arrays.asList("", "Unknown Artist", "未知歌手", "Various Artists", "群星")) {
+            QQMatch.Song placeholder = song("Song", artist, 200_000);
+            List<QQMatch.Song> pool = Collections.singletonList(placeholder);
+            that(select(placeholder, pool).isEmpty() && QQMatch.select(placeholder, pool, s -> s, true).isEmpty(),
+                    "placeholder artist without an album cannot identify the recording: " + artist);
+        }
+    }
 
-        // Album-backed asymmetric language annotation and intra-tier ranking (sameAlbum > exactTitle > artistOverlap).
-        QQMatch.Song kTarget = song("K歌之王", "陈奕迅", "打得火热", 222_400);
-        QQMatch.Song kPiano = song("K歌之王", "陈奕迅", "英皇钢琴热恋系列 陈奕迅", 221_000);
-        QQMatch.Song kCantonese = song("K歌之王 (粤语)", "陈奕迅", "打得火热", 222_000);
-        QQMatch.Song kMandarin = song("K歌之王 (国语)", "陈奕迅", "反正是我", 218_000);
-        QQMatch.Song kRemix = song("K歌之王 (陈君豪Remix)", "陈奕迅", "打得火热", 212_000);
-        that(QQMatch.select(kTarget, Arrays.asList(kPiano, kMandarin, kRemix, kCantonese), s -> s, false)
-                        .equals(Arrays.asList(kCantonese, kPiano)),
-                "same-album Cantonese original beats exact-title piano compilation while rejecting Mandarin and Remix");
-        that(QQMatch.select(kTarget, Collections.singletonList(kPiano), s -> s, false)
-                        .equals(Collections.singletonList(kPiano)),
-                "without a same-album match, exact-title candidate remains available as fallback");
-        that(QQMatch.select(kTarget, Collections.singletonList(kMandarin), s -> s, false).isEmpty(),
-                "asymmetric language tag on a different album is rejected");
-        that(QQMatch.select(song("富士山下", "陈奕迅", "What's Going On...?", 259_000),
-                        Collections.singletonList(song("富士山下 (国语)", "陈奕迅", "认了吧", 259_000)),
-                        s -> s, false).isEmpty(),
-                "富士山下 (国语) on a different album is still rejected");
-        that(QQMatch.select(song("K歌之王 (粤语)", "陈奕迅", "精选", 222_000),
-                        Collections.singletonList(song("K歌之王 (国语)", "陈奕迅", "精选", 222_000)),
-                        s -> s, false).isEmpty(),
-                "conflicting language tags on both sides are rejected even on the same album");
+    private static void conflictingVersions() {
+        for (String[] versions : new String[][]{
+                {"Song", "Song (Nova Remix)", "Studio Album"},
+                {"Song (Nova Remix)", "Song (Other Remix)", "Studio Album"},
+                {"Song (Nova Remix)", "Song", "Studio Album"},
+                {"Live Today", "Live Today (Live)", "Studio Album"},
+                {"Song", "Song", "Live at Civic Hall"},
+                {"Song (Clean)", "Song (Explicit)", "Studio Album"},
+                {"Song (2011 Remaster)", "Song (2019 Remaster)", "Studio Album"}
+        }) {
+            QQMatch.Song target = song(versions[0], "Lead", "Studio Album", 220_000);
+            QQMatch.Song correct = song(versions[0], "Lead", "Studio Album", 221_000);
+            QQMatch.Song wrong = song(versions[1], "Lead", versions[2], 220_000);
+            for (boolean reverse : new boolean[]{false, true}) {
+                that(QQMatch.select(target, Collections.singletonList(wrong), s -> s, reverse).isEmpty(),
+                        "no eligible match when the only result is another version: " + Arrays.toString(versions));
+                for (List<QQMatch.Song> pool : Arrays.asList(Arrays.asList(wrong, correct), Arrays.asList(correct, wrong))) {
+                    that(QQMatch.select(target, pool, s -> s, reverse).equals(Collections.singletonList(correct)),
+                            "a wrong version cannot become a fallback: " + Arrays.toString(versions));
+                }
+            }
+        }
+    }
 
-        // Reverse matching (requireArtistOverlap=true) rejects non-overlapping artists and unknown placeholders.
-        that(QQMatch.select(fmlTarget, Collections.singletonList(fmlQq), s -> s, true).isEmpty(),
-                "reverse selection rejects non-overlapping artist credit");
-        QQMatch.Song withMemberAlias = new QQMatch.Song("FML", "Kanye West", "", Collections.emptyList(),
-                Collections.singletonList(new ArtistAliases.Member("Kanye West", "37520", Arrays.asList("ye"))),
-                236_000);
-        that(QQMatch.select(withMemberAlias, Collections.singletonList(fmlQq), s -> s, true)
-                        .equals(Collections.singletonList(fmlQq)),
-                "reverse selection accepts member alias overlap");
-        that(QQMatch.select(song("Lemon", "米津玄師", 256_000),
-                        Collections.singletonList(song("Lemon", "米津玄师", 256_000)), s -> s, true).size() == 1,
-                "folded traditional/shinjitai artist names overlap");
-        that(QQMatch.select(song("Song", "Unknown Artist", 200_000),
-                        Collections.singletonList(song("Song", "Unknown Artist", 200_000)), s -> s, true).isEmpty(),
-                "unknown artist placeholders never count as overlap");
+    private static void translatedTitles() {
+        for (String[] names : new String[][]{{"微光", "A Little Light"}, {"青い空", "Blue Sky"}}) {
+            String name = names[0];
+            String display = name + " (" + names[1] + ")";
+            QQMatch.Song bare = song(name, "Lead", "Record", 228_000);
+            QQMatch.Song translated = song(display, "Lead", "Record", 228_570);
+            QQMatch.Song qq = new QQMatch.Song(display, "Lead", "Record", Collections.emptyList(),
+                    Collections.emptyList(), 228_570, display);
+            for (boolean reverse : new boolean[]{false, true}) {
+                QQMatch.Song source = reverse ? bare : translated;
+                QQMatch.Song destination = reverse ? translated : bare;
+                that(QQMatch.select(source, Collections.singletonList(destination), s -> s, reverse)
+                                .equals(Collections.singletonList(destination)),
+                        "a NetEase subtitle can identify the same QQ recording in either direction");
+                that(QQMatch.select(reverse ? qq : bare, Collections.singletonList(reverse ? bare : qq), s -> s, reverse)
+                                .size() == 1, "the same proof applies to a QQ subtitle");
+            }
+            for (QQMatch.Song conflict : Arrays.asList(
+                    song(name, "Other", "Record", 228_000),
+                    song(name, "Lead", "Other", 228_000),
+                    song(name, "Lead", "Record", 0),
+                    song(name, "Lead", "Record", 220_000),
+                    song(name + " (Different Light)", "Lead", "Record", 228_000),
+                    song(name + " (Live)", "Lead", "Record", 228_000),
+                    song(name + " (Nova Remix)", "Lead", "Record", 228_000))) {
+                that(select(translated, Collections.singletonList(conflict)).isEmpty()
+                                && QQMatch.select(conflict, Collections.singletonList(translated), s -> s, true).isEmpty(),
+                        "subtitle cannot erase conflicting or missing recording evidence: " + conflict.title);
+            }
+            for (String suffix : new String[]{"Movement I", "Overture", "Finale", "Part II", "Live", "Nova Remix"}) {
+                QQMatch.Song edition = song(name + " (" + suffix + ")", "Lead", "Record", 228_000);
+                that(select(edition, Collections.singletonList(bare)).isEmpty(), "edition must survive: " + suffix);
+            }
+        }
+    }
+
+    private static void conflictingLanguages() {
+        QQMatch.Song unmarked = song("K歌之王", "陈奕迅", "打得火热", 222_400);
+        QQMatch.Song cantonese = song("K歌之王 (粤语)", "陈奕迅", "打得火热", 222_000);
+        QQMatch.Song mandarin = song("K歌之王 (国语)", "陈奕迅", "打得火热", 222_000);
+        for (boolean reverse : new boolean[]{false, true}) {
+            that(QQMatch.select(unmarked, Collections.singletonList(cantonese), s -> s, reverse)
+                            .equals(Collections.singletonList(cantonese)),
+                    "one-sided language annotation can match with independent album and lead evidence");
+            that(QQMatch.select(cantonese, Arrays.asList(mandarin, unmarked), s -> s, reverse)
+                            .equals(Collections.singletonList(unmarked)),
+                    "an explicit language rules out a candidate that explicitly names another language");
+            for (List<QQMatch.Song> pool : Arrays.asList(Arrays.asList(cantonese, mandarin), Arrays.asList(mandarin, cantonese))) {
+                that(QQMatch.select(unmarked, pool, s -> s, reverse).isEmpty(),
+                        "same album and duration cannot disambiguate competing languages");
+            }
+        }
+    }
+
+    private static List<QQMatch.Song> select(QQMatch.Song target, List<QQMatch.Song> candidates) {
+        return QQMatch.select(target, candidates, s -> s, false);
     }
 
     private static QQMatch.Song song(String title, String artist, long duration) {

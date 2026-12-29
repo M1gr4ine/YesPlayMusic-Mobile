@@ -62,19 +62,20 @@ test('accepts only trimmed, deduplicated string aliases plus a translation field
   assert.deepEqual(track.artistAliases, ['Known', 'Translation']);
 });
 
-test('short durations in milliseconds stay idempotent across round-trips while interval converts seconds to ms', () => {
-  const first = normalize({ id: 10, name: 'Short Interlude', dt: 5000, ar: [{ name: 'Artist' }] });
-  assert.equal(first.duration, 5000);
-  const second = normalize(first);
-  assert.equal(second.duration, 5000);
-
-  const fromSeconds = normalize({ id: 'qq:abc', title: 'FML', interval: 236, provider: 'qq' });
-  assert.equal(fromSeconds.duration, 236000);
-});
-
-test('preserves verified qqMidVersion and mediaMid through normalization', () => {
-  const track = normalize({ id: '409736441', title: 'FML', artist: 'Kanye West', provider: 'netease', qqMid: '0005toRJ3QqtAx', mediaMid: '003mHViD1MfUDY', qqMidVersion: 2 });
-  assert.equal(track.qqMid, '0005toRJ3QqtAx');
-  assert.equal(track.mediaMid, '003mHViD1MfUDY');
-  assert.equal(track.qqMidVersion, 2);
+test('catalog ID, verified stream metadata and duration units survive queue round trips', () => {
+  const identityCases = [['101', 'netease', 'qq'], ['qq:SongMid', 'qq', 'netease']];
+  const durationFields = [['duration', 1], ['dt', 1], ['intervalMs', 1], ['interval', 1000]];
+  for (const [id, provider, streamSource] of identityCases) {
+    for (const [field, scale] of durationFields) {
+      for (const duration of [0, 5, 5000, 10000, 236000]) {
+        const track = normalize({
+          id, title: 'Fixture', provider: streamSource, [field]: duration / scale,
+          qqMid: 'SongMid', mediaMid: 'StreamMid', qqMidVersion: 2
+        });
+        assert.deepEqual([track.id, track.provider, track.duration], [id, provider, duration]);
+        assert.deepEqual([track.qqMid, track.mediaMid, track.qqMidVersion], ['SongMid', 'StreamMid', 2]);
+        assert.deepEqual(normalize(track), track);
+      }
+    }
+  }
 });

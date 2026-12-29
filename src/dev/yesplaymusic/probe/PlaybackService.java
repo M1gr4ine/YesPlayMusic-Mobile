@@ -44,6 +44,7 @@ import java.io.PrintWriter;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -96,6 +97,7 @@ public final class PlaybackService extends MediaBrowserService
     private final Random random = new Random();
     private final ArrayList<Track> queue = new ArrayList<>();
     private final ArrayList<Integer> shuffleOrder = new ArrayList<>();
+    private final BitSet blockedTracks = new BitSet();
     private final android.util.LruCache<String, Bitmap> artworkCache =
             new android.util.LruCache<String, Bitmap>(8);
 
@@ -157,6 +159,7 @@ public final class PlaybackService extends MediaBrowserService
     /** Lyric line shown as the session title, or -1 to show the song title. */
     private int lyricIndex = -1;
     private SharedPreferences settingsPrefs;
+    private RecordingCache recordingCache;
 
     private final Runnable lyricTick = this::syncLyricLine;
 
@@ -284,6 +287,7 @@ public final class PlaybackService extends MediaBrowserService
         createNotificationChannel();
         settingsPrefs = getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE);
         settingsPrefs.registerOnSharedPreferenceChangeListener(settingsListener);
+        recordingCache = RecordingCache.open(getSharedPreferences("recording_cache", MODE_PRIVATE));
         restoreSavedState();
         mediaSession = new MediaSession(this, "YesPlayMusic");
         mediaSession.setCallback(sessionCallback, handler);
@@ -579,7 +583,7 @@ public final class PlaybackService extends MediaBrowserService
     static int selectFilteredIndex(JSONArray requested, int startIndex, List<Track> out) {
         int mappedIndex = -1;
         int clampedStart = startIndex < 0 ? 0 : startIndex;
-        for (int i = 0; i < requested.length(); i++) {
+        for (int i = 0; i < Math.min(requested.length(), MAX_QUEUE_SIZE); i++) {
             Track track = Track.fromJson(requested.optJSONObject(i));
             if (track == null) continue;
             int keptPosition = out.size();
@@ -611,6 +615,7 @@ public final class PlaybackService extends MediaBrowserService
             publishState("invalid-index");
             return;
         }
+        blockedTracks.clear();
         if (currentIndex == index && currentTrack != null) {
             if (buffering) {
                 playWhenReady = autoplay;
@@ -628,6 +633,10 @@ public final class PlaybackService extends MediaBrowserService
             }
         }
 
+        loadTrack(index, autoplay, seekPosition, event);
+    }
+
+    private void loadTrack(int index, boolean autoplay, long seekPosition, String event) {
         playbackGeneration++;
         final long requestGeneration = playbackGeneration;
         cancelNetworkTasks();
@@ -707,7 +716,7 @@ public final class PlaybackService extends MediaBrowserService
             SourceResolution result;
             try {
                 List<Attempt> attempts = "qq".equals(source)
-                        ? resolveQQAttempts(track) : resolveNeteaseAttempts(track);
+                        ? resolveQQAttempts(generation, track) : resolveNeteaseAttempts(track);
                 result = new SourceResolution(attempts, null);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
@@ -809,67 +818,72 @@ public final class PlaybackService extends MediaBrowserService
 
     private List<Attempt> resolveNeteaseAttempts(Track track) throws Exception {
         MusicApi api = MusicApi.get(getApplicationContext());
-        String targetId = track.id;
-        String matchReason = "native";
-        if ("qq".equals(track.provider) || !NetEaseAuthState.hasPositiveUserId(targetId)) {
-            JSONObject matched = api.matchNeteaseTrack(track);
-            if (matched == null || !matched.optBoolean("matched", false)) {
-                throw new StreamException("match_not_found");
-            }
-            targetId = matched.optString("id", "");
-            if (!NetEaseAuthState.hasPositiveUserId(targetId)) {
-                throw new StreamException("match_not_found");
-            }
-            matchReason = "matched_netease";
+        boolean nativeId = !"qq".equals(track.provider) && NetEaseAuthState.hasPositiveUserId(track.id);
+        String cachedId = "qq".equals(track.provider) ? recordingCache.find(track) : "";
+        String rejectedId = "";
+        if (!cachedId.isEmpty() && !api.verifyCachedNeteaseTrack(track, cachedId)) {
+            recordingCache.forget(track, cachedId);
+            rejectedId = cachedId;
+            cachedId = "";
         }
-        List<JSONObject> responses = api.resolveTrackAttempts(targetId);
+        MusicApi.PlaybackMatch match = nativeId || !cachedId.isEmpty()
+                ? new MusicApi.PlaybackMatch(nativeId ? track.id : cachedId, true)
+                : api.matchNeteaseId(track, rejectedId);
+        if (match == null) throw new StreamException("match_not_found");
+        List<JSONObject> responses;
+        try {
+            responses = api.resolveTrackAttempts(match.id);
+        } catch (MusicApi.ResolveException denied) {
+            if (cachedId.isEmpty() || !("netease_rights_unavailable".equals(denied.code)
+                    || "trial_unavailable".equals(denied.code)
+                    || "netease_id_mismatch".equals(denied.code))) throw denied;
+            recordingCache.forget(track, cachedId);
+            match = api.matchNeteaseId(track, cachedId);
+            if (match == null) throw denied;
+            responses = api.resolveTrackAttempts(match.id);
+        }
+        String matchReason = nativeId ? "native" : match.verified ? "matched_netease" : "unique_version";
         List<Attempt> attempts = new ArrayList<>();
         for (JSONObject response : responses) {
-            Attempt attempt = attemptFromNetease(response, targetId, track.duration, matchReason);
+            Attempt attempt = attemptFromNetease(response, match.id, match.verified, track.duration, matchReason);
             if (attempt != null) attempts.add(attempt);
         }
         if (attempts.isEmpty()) throw new StreamException("stream_unavailable");
         Attempt head = attempts.get(0);
         Log.i(TAG, "resolve-ok source=netease attempts=" + attempts.size()
-                + " targetId=" + targetId + " host=" + head.host
+                + " targetId=" + match.id + " host=" + head.host
                 + " quality=" + head.quality.label() + " match=" + head.matchReason);
         return attempts;
     }
 
-    private static Attempt attemptFromNetease(JSONObject response, String neteaseId,
+    private static Attempt attemptFromNetease(JSONObject response, String neteaseId, boolean verified,
                                               long fallbackDuration, String matchReason) {
         if (response == null || response.optBoolean("trial", false)) return null;
         String url = StreamHosts.normalizeStreamUrl(response.optString("url", ""), "netease");
         if (url.isEmpty()) return null;
         long duration = positiveDuration(response.optLong("duration", fallbackDuration), fallbackDuration);
         StreamQuality quality = new StreamQuality(response.optString("type", ""), response.optLong("br", 0L));
-        return new Attempt(url, "netease", duration, "", "", false, neteaseId, quality,
+        return new Attempt(url, "netease", duration, "", "", verified, neteaseId, quality,
                 matchReason, StreamHosts.hostOf(url));
     }
 
-    private List<Attempt> resolveQQAttempts(Track track) throws Exception {
-        List<JSONObject> responses = QQSource.get(getApplicationContext()).resolveAttempts(track.toJson(false));
-        List<Attempt> attempts = new ArrayList<>();
-        if (responses != null) {
-            for (JSONObject response : responses) {
-                if (response == null || response.optBoolean("trial", false)) continue;
-                String url = StreamHosts.normalizeStreamUrl(response.optString("url", ""), "qq");
-                if (url.isEmpty()) continue;
-                long duration = positiveDuration(response.optLong("duration", track.duration), track.duration);
-                attempts.add(new Attempt(
-                        url,
-                        "qq",
-                        duration,
-                        response.optString("qqMid", ""),
-                        response.optString("mediaMid", ""),
-                        response.optBoolean("verified", true),
-                        "",
-                        new StreamQuality(response.optString("type", ""), response.optLong("br", 0L)),
-                        response.optString("matchReason", "qq"),
-                        StreamHosts.hostOf(url)));
-            }
+    private List<Attempt> resolveQQAttempts(long generation, Track track) throws Exception {
+        String cachedId = "netease".equals(track.provider) ? recordingCache.find(track) : "";
+        Track lookup = cachedId.isEmpty() ? track : track.withVerifiedQqMid(cachedId, "");
+        List<JSONObject> responses = QQSource.get(getApplicationContext()).resolveAttempts(lookup, id -> {
+            recordingCache.forget(track, id);
+            if (id.equals(track.qqMid)) handler.post(() -> {
+                if (generation == playbackGeneration && currentTrack == track) updateQueueTrack(track.clearQqMid());
+            });
+        });
+        List<Attempt> attempts = new ArrayList<>(responses.size());
+        for (JSONObject response : responses) {
+            attempts.add(new Attempt(response.getString("url"), "qq",
+                    positiveDuration(response.getLong("duration"), track.duration),
+                    response.getString("qqMid"), response.getString("mediaMid"), response.getBoolean("verified"), "",
+                    new StreamQuality(response.getString("type"), response.getLong("br")),
+                    response.getString("matchReason"), response.getString("host")));
         }
-        if (attempts.isEmpty()) throw new StreamException("stream_unavailable");
         Attempt head = attempts.get(0);
         Log.i(TAG, "resolve-ok source=qq attempts=" + attempts.size()
                 + " qqMid=" + head.qqMid + " host=" + head.host
@@ -986,19 +1000,19 @@ public final class PlaybackService extends MediaBrowserService
         if ("netease".equals(failedSource) && activeAttempt != null
                 && !neteaseMp3FallbackTried && activeAttempt.isNonMp3Netease()) {
             neteaseMp3FallbackTried = true;
-            resolveNeteaseMp3Fallback(generation, activeAttempt.neteaseId);
+            resolveNeteaseMp3Fallback(generation, activeAttempt);
             return;
         }
         tryOtherResolvedSource(generation, "stream-error");
     }
 
-    private void resolveNeteaseMp3Fallback(final long generation, final String neteaseId) {
+    private void resolveNeteaseMp3Fallback(final long generation, Attempt previous) {
         final Track track = currentTrack;
         resolverTask = resolverExecutor.submit(() -> {
             Attempt attempt = null;
             try {
-                JSONObject response = MusicApi.get(getApplicationContext()).resolveTrackMp3Fallback(neteaseId);
-                attempt = attemptFromNetease(response, neteaseId, track == null ? 0L : track.duration, "mp3_fallback");
+                JSONObject response = MusicApi.get(getApplicationContext()).resolveTrackMp3Fallback(previous.neteaseId);
+                attempt = attemptFromNetease(response, previous.neteaseId, previous.verifiedMatch, track.duration, "mp3_fallback");
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 return;
@@ -1070,7 +1084,12 @@ public final class PlaybackService extends MediaBrowserService
         if ("netease_auth_expired".equals(primary) || "netease_auth_expired".equals(secondary)) return "netease_auth_expired";
         if ("qq_region_locked".equals(primary) || "qq_region_locked".equals(secondary)) return "qq_region_locked";
         if ("qq_auth_required".equals(secondary)) return "qq_auth_required";
-        if ("match_not_found".equals(secondary)) return "match_not_found";
+        if ("match_not_found".equals(secondary)) {
+            // A failed catalog connection or rate limit is not specific to this recording.
+            if ("network_error".equals(primary) || "netease_rate_limited".equals(primary)
+                    || "qq_auth_required".equals(primary)) return primary;
+            return secondary;
+        }
         if ("trial_unavailable".equals(primary)
                 && ("qq_rights_unavailable".equals(secondary) || "stream_unavailable".equals(secondary) || secondary.isEmpty())) {
             return "trial_unavailable";
@@ -1291,6 +1310,7 @@ public final class PlaybackService extends MediaBrowserService
                 startedNow = true;
             }
             if (startedNow && currentTrack != null) {
+                blockedTracks.clear();
                 commitVerifiedPlaybackMapping();
                 if (recordedGeneration != playbackGeneration) {
                     recordedGeneration = playbackGeneration;
@@ -1319,22 +1339,23 @@ public final class PlaybackService extends MediaBrowserService
     }
 
     private void commitVerifiedPlaybackMapping() {
-        if (currentTrack == null) return;
+        if (!activeAttempt.verifiedMatch) return;
         Track updated = currentTrack;
-        if ("qq".equals(currentSource) && activeAttempt != null
-                && activeAttempt.verifiedQqMatch && !activeAttempt.qqMid.isEmpty()) {
+        if ("qq".equals(activeAttempt.source)) {
+            if ("netease".equals(currentTrack.provider)) recordingCache.remember(currentTrack, activeAttempt.qqMid);
             updated = currentTrack.withVerifiedQqMid(activeAttempt.qqMid, activeAttempt.mediaMid);
-        } else if ("netease".equals(currentSource) && "netease".equals(currentTrack.provider)
-                && !currentTrack.qqMid.isEmpty()) {
-            updated = currentTrack.clearQqMid();
+        } else if ("netease".equals(activeAttempt.source)) {
+            if ("qq".equals(currentTrack.provider)) recordingCache.remember(currentTrack, activeAttempt.neteaseId);
+            else if (!currentTrack.qqMid.isEmpty()) updated = currentTrack.clearQqMid();
         }
-        if (updated != currentTrack) {
-            currentTrack = updated;
-            if (currentIndex >= 0 && currentIndex < queue.size()) {
-                queue.set(currentIndex, currentTrack);
-                refreshQueue();
-            }
-        }
+        if (updated != currentTrack) updateQueueTrack(updated);
+    }
+
+    private void updateQueueTrack(Track track) {
+        currentTrack = track;
+        queue.set(currentIndex, track);
+        // Song/file MIDs change the stored queue, but not its MediaSession descriptions.
+        invalidateQueueJson();
     }
 
     private void pausePlayerOnly() {
@@ -1641,7 +1662,26 @@ public final class PlaybackService extends MediaBrowserService
         }
     }
 
+    // Keep the current shuffle order across a wrap so a run of rejected tracks cannot loop.
+    static int nextAfterBlock(String code, boolean playWhenReady, int position, int size,
+                              List<Integer> order, boolean repeatAll, BitSet blocked) {
+        if (!playWhenReady || !("match_not_found".equals(code) || "netease_id_mismatch".equals(code))) return -1;
+        blocked.set(order == null ? position : order.get(position));
+        for (int i = position + 1; i < (repeatAll ? position + size : size); i++) {
+            int next = i % size;
+            if (!blocked.get(order == null ? next : order.get(next))) return next;
+        }
+        return -1;
+    }
+
     private void failPlayback(String code, String event) {
+        int next = nextAfterBlock(code, playWhenReady, shuffleEnabled ? shuffleCursor : currentIndex,
+                queue.size(), shuffleEnabled ? shuffleOrder : null, repeatMode == REPEAT_MODE_ALL, blockedTracks);
+        if (next >= 0) {
+            if (shuffleEnabled) shuffleCursor = next;
+            loadTrack(shuffleEnabled ? shuffleOrder.get(next) : next, true, 0L, "skip-blocked");
+            return;
+        }
         playWhenReady = false;
         buffering = false;
         stopped = false;
@@ -1675,9 +1715,13 @@ public final class PlaybackService extends MediaBrowserService
         if (selection.secondaryTask != null) selection.secondaryTask.cancel(true);
     }
 
-    private void refreshQueue() {
+    private void invalidateQueueJson() {
         queueJsonCache = null;
         queueVersion++;
+    }
+
+    private void refreshQueue() {
+        invalidateQueueJson();
         if (mediaSession == null) return;
         ArrayList<MediaSession.QueueItem> items = new ArrayList<>();
         for (int i = 0; i < queue.size(); i++) {
@@ -1805,9 +1849,6 @@ public final class PlaybackService extends MediaBrowserService
         } else if ("netease".equals(activeSource) && NetEaseAuthState.hasPositiveUserId(activeNeteaseId)) {
             addUniqueLyricTarget(targets, "netease", activeNeteaseId.trim());
         }
-        if (track.hasVerifiedQqMid() && isValidQqSongMid(track.effectiveQqMid())) {
-            addUniqueLyricTarget(targets, "qq", QQSource.validMid(track.effectiveQqMid()));
-        }
         return targets;
     }
 
@@ -1838,9 +1879,9 @@ public final class PlaybackService extends MediaBrowserService
     private List<LyricTarget> currentLyricTargets() {
         String activeSource = activeAttempt != null ? activeAttempt.source : currentSource;
         String activeQqMid = activeAttempt != null ? activeAttempt.qqMid : "";
-        String activeNeteaseId = activeAttempt != null ? activeAttempt.neteaseId : "";
-        boolean activeQqVerified = activeAttempt != null && activeAttempt.verifiedQqMatch;
-        return buildLyricTargets(currentTrack, activeSource, activeQqMid, activeNeteaseId, activeQqVerified);
+        boolean verified = activeAttempt != null && activeAttempt.verifiedMatch;
+        String activeNeteaseId = verified ? activeAttempt.neteaseId : "";
+        return buildLyricTargets(currentTrack, activeSource, activeQqMid, activeNeteaseId, verified);
     }
 
     private void clearLyrics() {
@@ -2098,15 +2139,8 @@ public final class PlaybackService extends MediaBrowserService
         try {
             JSONObject state = new JSONObject(saved);
             JSONArray items = state.optJSONArray("queue");
-            if (items != null) {
-                for (int i = 0; i < Math.min(items.length(), MAX_QUEUE_SIZE); i++) {
-                    Track track = Track.fromJson(items.optJSONObject(i));
-                    if (track != null) queue.add(track);
-                }
-            }
-            if (!queue.isEmpty()) {
-                currentIndex = state.optInt("index", 0);
-                if (currentIndex < 0 || currentIndex >= queue.size()) currentIndex = 0;
+            if (items != null) currentIndex = selectFilteredIndex(items, state.optInt("index", 0), queue);
+            if (currentIndex >= 0) {
                 currentTrack = queue.get(currentIndex);
                 currentDurationMs = positiveDuration(
                         state.optLong("duration", currentTrack.duration), currentTrack.duration);
@@ -2356,21 +2390,21 @@ public final class PlaybackService extends MediaBrowserService
         final long durationMs;
         final String qqMid;
         final String mediaMid;
-        final boolean verifiedQqMatch;
+        final boolean verifiedMatch;
         final String neteaseId;
         final StreamQuality quality;
         final String matchReason;
         final String host;
 
         Attempt(String url, String source, long durationMs, String qqMid, String mediaMid,
-                boolean verifiedQqMatch, String neteaseId, StreamQuality quality,
+                boolean verifiedMatch, String neteaseId, StreamQuality quality,
                 String matchReason, String host) {
             this.url = url;
             this.source = source;
             this.durationMs = durationMs;
             this.qqMid = qqMid == null ? "" : qqMid;
             this.mediaMid = mediaMid == null ? "" : mediaMid;
-            this.verifiedQqMatch = verifiedQqMatch;
+            this.verifiedMatch = verifiedMatch;
             this.neteaseId = neteaseId == null ? "" : neteaseId;
             this.quality = quality;
             this.matchReason = matchReason == null ? "" : matchReason;

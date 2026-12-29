@@ -9,7 +9,7 @@ import java.util.Collections;
 
 /** Immutable public metadata carried from the WebView to the playback service. */
 final class Track {
-    static final int CURRENT_QQ_MATCH_VERSION = 2;
+    static final int CURRENT_QQ_MATCH_VERSION = 3;
     final String id;
     final String title;
     final String qqOriginalTitle;
@@ -102,7 +102,9 @@ final class Track {
         }
         JSONArray inputIds = value.optJSONArray("artistIds");
         if (inputIds != null) {
-            for (int i = 0; i < inputIds.length() && i < 16; i++) {
+            // Serialized IDs start with the IDs from artistRefs, followed by up to 16 additional IDs.
+            int limit = artistIds.size() + 16;
+            for (int i = 0; i < Math.min(inputIds.length(), limit) && artistIds.size() < limit; i++) {
                 String refId = clean(inputIds.optString(i, ""), 256);
                 if (!refId.isEmpty() && !artistIds.contains(refId)) artistIds.add(refId);
             }
@@ -180,11 +182,7 @@ final class Track {
             if (!albumId.isEmpty()) value.put("albumId", albumId);
             JSONArray refs = new JSONArray(artistRefsJson);
             if (refs.length() > 0) value.put("artistRefs", refs);
-            if (!artistIds.isEmpty()) {
-                JSONArray ids = new JSONArray();
-                for (String artistId : artistIds) ids.put(artistId);
-                value.put("artistIds", ids);
-            }
+            if (!artistIds.isEmpty()) value.put("artistIds", new JSONArray(artistIds));
             if (includeEphemeralUrl && !url.isEmpty()) {
                 value.put("url", url);
             }

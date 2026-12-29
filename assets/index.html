@@ -26,9 +26,16 @@
       </button>
     </header>
 
-    <div id="tab-stage">
-      <div id="global-message" class="global-message" hidden></div>
-      <main id="tab-content" class="tab-content" tabindex="-1"></main>
+    <div id="global-message" class="global-message" hidden></div>
+    <div id="tab-viewport">
+      <div id="tab-stage">
+        <div class="tab-pane"><main id="tab-content" class="tab-content" tabindex="-1"></main></div>
+        <div class="tab-pane" inert aria-hidden="true"><main class="tab-content" tabindex="-1"></main></div>
+        <div class="tab-pane" inert aria-hidden="true"><main class="tab-content" tabindex="-1"></main></div>
+      </div>
+      <div id="detail-pane" class="tab-pane" hidden inert aria-hidden="true">
+        <main class="tab-content" data-page="detail" tabindex="-1"></main>
+      </div>
     </div>
 
     <section id="mini-player" class="mini-player" aria-label="正在播放" hidden>

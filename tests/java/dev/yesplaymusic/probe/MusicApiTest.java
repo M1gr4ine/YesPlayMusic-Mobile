@@ -20,6 +20,8 @@ final class MusicApiTest {
         testExtractPlayableItemClassifiesCodesAndTrials();
         testApplySetCookiesRotationAndDeletion();
         testReverseCatalogMatch();
+        testRequestedVersionPlayback();
+        testReleaseIdentity();
         testTranslatedCatalogMatch();
         testStreamHosts();
     }
@@ -109,12 +111,12 @@ final class MusicApiTest {
         JSONObject famousNoAlias = new JSONObject().put("id", 409736434).put("name", "Famous").put("dt", 196040)
                 .put("al", album).put("ar", new JSONArray().put(kanye));
 
-        // Reverse match requires artist overlap: Ye (侃爷) without alias cannot write Kanye West to account.
+        // A renamed lead requires cross-catalog alias evidence for an account mapping.
         JSONObject soloQq = new JSONObject().put("title", "Famous (Explicit)").put("artist", "Ye (侃爷)")
                 .put("duration", 196000);
         JSONObject unmatched = MusicApi.matchTrack(soloQq, query -> new JSONArray().put(famousNoAlias));
         that(!unmatched.getBoolean("matched") && !unmatched.has("id"),
-                "reverse match returns matched:false when artists do not overlap");
+                "reverse match returns no account ID without a verified lead artist");
 
         // When NetEase search result carries alias "ye", fallback keyword matches cleanly.
         JSONObject kanyeWithAlias = new JSONObject(kanye.toString()).put("alias", new JSONArray().put("ye"));
@@ -133,20 +135,35 @@ final class MusicApiTest {
                         && "Kanye West / Rihanna".equals(matched.getString("artist")),
                 "skips 30s preview and live version and returns matched NetEase track");
 
-        // Overlapping collaborator matches on first query; unknown duration works as fallback.
         JSONObject collabQq = new JSONObject().put("title", "Famous").put("artist", "Ye (侃爷) / Rihanna")
-                .put("duration", 196000);
+                .put("album", "The Life Of Pablo").put("duration", 196000);
+        JSONObject sharedGuestOnly = new JSONObject(famous.toString()).put("id", 408440464)
+                .put("ar", new JSONArray().put(kanye).put(rihanna));
+        JSONObject wrongLead = MusicApi.matchTrack(collabQq, query -> new JSONArray().put(sharedGuestOnly));
+        that(!wrongLead.getBoolean("matched") && !wrongLead.has("id"),
+                "same title, album, duration and guest cannot establish a NetEase account ID without the lead");
+
         JSONObject unknownDuration = new JSONObject().put("id", 408440465).put("name", "Famous").put("dt", 0)
-                .put("al", album).put("ar", new JSONArray().put(kanye).put(rihanna));
+                .put("al", album).put("ar", new JSONArray().put(kanyeWithAlias).put(rihanna));
         List<String> collabQueries = new ArrayList<>();
         JSONObject fallbackDuration = MusicApi.matchTrack(collabQq, query -> {
             collabQueries.add(query);
-            return new JSONArray().put(preview).put(unknownDuration);
+            return new JSONArray().put(sharedGuestOnly).put(preview).put(unknownDuration);
         });
         that(collabQueries.equals(Collections.singletonList("Famous - Ye (侃爷) / Rihanna")),
                 "matching on primary query avoids fallback search");
         that(fallbackDuration.getBoolean("matched") && "408440465".equals(fallbackDuration.getString("id")),
-                "unknown duration acts as fallback when artist overlaps");
+                "a verified lead with unknown duration beats a known-duration track with the wrong lead");
+
+        JSONObject requestedMix = new JSONObject(collabQq.toString()).put("title", "Famous (Nova Remix)");
+        JSONObject anotherMix = new JSONObject(famous.toString()).put("id", 501).put("name", "Famous (Other Remix)");
+        JSONObject sameMix = new JSONObject(famous.toString()).put("id", 502).put("name", "Famous (Nova REMIX)");
+        JSONArray mixes = new JSONArray().put(famous).put(anotherMix);
+        that(!MusicApi.matchTrack(requestedMix, query -> mixes).getBoolean("matched"),
+                "reverse matching cannot replace a requested remix with the original or an unrelated mix");
+        mixes.put(sameMix);
+        that("502".equals(MusicApi.matchTrack(requestedMix, query -> mixes).getString("id")),
+                "reverse matching selects the requested remix even when the studio track comes first");
 
         // Empty artist never matches in reverse direction.
         JSONObject missingArtist = new JSONObject().put("title", "Famous").put("artist", "").put("duration", 196000);
@@ -167,6 +184,95 @@ final class MusicApiTest {
                 query -> new JSONArray().put(pianoTrack).put(originalTrack));
         that(reverseAlbum.getBoolean("matched") && "67467".equals(reverseAlbum.getString("id")),
                 "reverse match prefers same-album NetEase original over earlier compilation");
+    }
+
+    private static MusicApi.PlaybackMatch searchPlayback(Track track, String excludedId, MusicApi.SongSearch search)
+            throws Exception {
+        return MusicApi.matchNeteaseId(track, excludedId, (query, limit) -> search.search(query),
+                (id, song) -> { throw new AssertionError("unexpected album lookup"); });
+    }
+
+    private static void testReleaseIdentity() throws Exception {
+        JSONObject source = new JSONObject().put("id", "qq:demo").put("title", "星光 (Live)")
+                .put("artist", "Artist").put("album", "Orbit Concert").put("duration", 210000);
+        Track track = Track.fromJson(source);
+        JSONObject candidate = new JSONObject().put("id", 782).put("name", "星光(Live)").put("dt", 210345)
+                .put("ar", new JSONArray().put(new JSONObject().put("name", "Artist")))
+                .put("al", new JSONObject().put("name", "星轨演唱会"));
+        JSONArray hits = new JSONArray().put(candidate);
+        JSONObject detail = new JSONObject().put("id", 782).put("name", "星光(Live)").put("no", 6)
+                .put("duration", 210345).put("artists", candidate.getJSONArray("ar"))
+                .put("album", new JSONObject().put("name", "星轨演唱会").put("publishTime", 1278000000000L));
+        JSONObject qq = new JSONObject().put("mid", "demo").put("title", track.title).put("version", 3)
+                .put("singer", candidate.getJSONArray("ar")).put("interval", 210).put("index_album", 6)
+                .put("album", new JSONObject().put("name", track.album).put("time_public", "2010-07-02"));
+        MusicApi.ReleaseCheck check = (id, song) -> QQSource.confirmRelease(id, song, detail, track, qq) != null;
+        MusicApi.PlaybackMatch match = MusicApi.matchNeteaseId(track, "", (q, n) -> hits, check);
+        that(match != null && match.verified && "782".equals(match.id)
+                        && MusicApi.matchesNeteaseDetail(track, match.id, detail, check),
+                "reverse playback and cache agree when the catalog release is confirmed");
+        qq.put("index_album", 7);
+        that(!MusicApi.matchesNeteaseDetail(track, match.id, detail, check)
+                        && MusicApi.matchNeteaseId(track, "", (q, n) -> hits, check) == null,
+                "a change in track number invalidates both the cached and searched identity");
+        that(!MusicApi.matchTrack(source, q -> hits).getBoolean("matched"),
+                "playback evidence does not change the catalog identity used for favorites");
+    }
+
+    private static void testRequestedVersionPlayback() throws Exception {
+        String title = "画布 (R&B唱腔版)";
+        JSONObject requested = new JSONObject().put("id", "qq:CanvasRB").put("title", title)
+                .put("artist", "微光").put("duration", 217_999);
+        Track version = Track.fromJson(requested);
+        JSONObject recording = new JSONObject().put("id", 212).put("name", title).put("dt", 217_000)
+                .put("ar", new JSONArray().put(new JSONObject().put("name", "纸飞机")))
+                .put("al", new JSONObject().put("name", "翻唱集"));
+        JSONObject original = new JSONObject(recording.toString()).put("id", 213).put("name", "画布");
+        List<String> queries = new ArrayList<>();
+        MusicApi.PlaybackMatch match = searchPlayback(version, "", query -> {
+            queries.add(query);
+            return new JSONArray().put(original).put(recording);
+        });
+        that(match != null && "212".equals(match.id) && !match.verified,
+                "an explicitly selected version can play with unique title and close length despite different credits");
+        that(queries.equals(Arrays.asList(title + " - 微光", title)),
+                "the full version title is searched once and repeated catalog IDs count once");
+        that(!MusicApi.matchTrack(requested, query -> new JSONArray().put(recording)).getBoolean("matched"),
+                "the same weaker evidence cannot authorize a favorite or playlist mapping");
+
+        JSONObject copy = new JSONObject(recording.toString()).put("id", 214);
+        that(searchPlayback(version, "",
+                query -> new JSONArray().put(title.equals(query) ? copy : recording)) == null,
+                "different recordings from separate searches keep the named version ambiguous");
+        JSONArray crowded = new JSONArray().put(recording);
+        for (int id = 216; id < 220; id++) crowded.put(new JSONObject(original.toString()).put("id", id));
+        crowded.put(copy);
+        that(searchPlayback(version, "", query -> title.equals(query) ? crowded : new JSONArray()) == null,
+                "another same-length named version at result six prevents an ambiguous playback match");
+        JSONObject longer = new JSONObject(recording.toString()).put("dt", 219_000);
+        that(searchPlayback(version, "", query -> new JSONArray().put(longer)) == null,
+                "weak evidence stops at one second of duration difference");
+
+        JSONObject confirmed = new JSONObject(recording.toString()).put("id", 215)
+                .put("ar", new JSONArray().put(new JSONObject().put("name", "微光")));
+        confirmed.remove("al");
+        queries.clear();
+        MusicApi.PlaybackMatch strict = searchPlayback(version, "", query -> {
+            queries.add(query);
+            return new JSONArray().put(recording).put(confirmed);
+        });
+        that(strict != null && "215".equals(strict.id) && strict.verified && queries.size() == 1,
+                "a verified recording takes precedence without a second search");
+        that(searchPlayback(version, "215", query -> new JSONArray().put(confirmed).put(recording)) == null,
+                "after a verified candidate fails, its replacement must meet the same standard");
+
+        Track plain = Track.fromJson(requested.put("title", "画布"));
+        queries.clear();
+        that(searchPlayback(plain, "", query -> {
+            queries.add(query);
+            return new JSONArray().put(original);
+        }) == null && queries.equals(Collections.singletonList("画布 - 微光")),
+                "a plain title never uses the weaker matching path");
     }
 
     private static void testTranslatedCatalogMatch() throws Exception {

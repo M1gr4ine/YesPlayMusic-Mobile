@@ -56,15 +56,6 @@
 }
 /* Keep the only title and account button outside the moving page.
    Each page owns the shade underneath them, including while a gesture is pending. */
-#tab-stage { display: contents; }
-:root[data-ui="immersive"] #tab-stage {
-  position: relative;
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-}
 :root[data-ui="immersive"] .app-shell {
   --header-height: calc(76px + var(--safe-top));
   --nav-inset: max(12px, calc((100% - 420px) / 2));
@@ -89,16 +80,15 @@
   pointer-events: none;
 }
 :root[data-ui="immersive"] .topbar .avatar-button { right: 22px; }
-:root[data-ui="immersive"] :where(#tab-stage, .tab-page-ghost)::before {
+:root[data-ui="immersive"] .tab-pane::before {
   content: "";
   position: absolute;
-  inset: var(--shade-top, 0px) 0 auto;
+  inset: 0 0 auto;
   z-index: 5;
   height: var(--header-height);
   background: var(--canvas);
 }
-:root[data-ui="immersive"] .has-home-reel #tab-stage::before,
-:root[data-ui="immersive"] .tab-page-ghost.is-over-cover::before {
+:root[data-ui="immersive"] .tab-pane.is-over-cover::before {
   background: linear-gradient(180deg, rgba(8,8,16,.88), rgba(8,8,16,.72) 58%, transparent);
   pointer-events: none;
 }
@@ -107,10 +97,10 @@
   scroll-padding-top: var(--header-height);
 }
 :root[data-ui="immersive"] .global-message { margin-top: calc(var(--header-height) + 5px); }
-:root[data-ui="immersive"] .global-message:not([hidden]) + .tab-content,
+:root[data-ui="immersive"] .global-message:not([hidden]) + #tab-viewport .tab-content,
 :root[data-ui="immersive"] .tab-content[data-reel] { padding-top: 0; }
-:root[data-ui="immersive"] .tab-page-ghost-inner { display: flow-root; }
-:root[data-ui="immersive"] :is(.tab-content, .tab-page-ghost) {
+:root[data-ui="immersive"] .global-message:not([hidden]) + #tab-viewport .tab-pane::before { display: none; }
+:root[data-ui="immersive"] .tab-content {
   user-select: none;
   -webkit-user-select: none;
 }

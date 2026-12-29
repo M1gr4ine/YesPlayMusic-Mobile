@@ -2,6 +2,7 @@ package dev.yesplaymusic.probe;
 
 import static dev.yesplaymusic.probe.Check.that;
 
+/** Checks timed lyric boundaries, repeated timestamps and metadata filtering. */
 final class LrcLinesTest {
     private LrcLinesTest() {}
 
@@ -30,8 +31,18 @@ final class LrcLinesTest {
         that(sections.nextTime(sections.indexAt(5_000)) == 8_000, "metadata-only lines are skipped");
         that("[Intro: repeat]".equals(sections.text(sections.indexAt(9_000))), "multiple timestamps retain sections");
 
-        LrcLines late = LrcLines.parse("[offset:500]\n[00:01.00]Late");
-        that(late.indexAt(1_499) == -1 && late.indexAt(1_500) == 0, "offset shifts lines");
+        for (int offset : new int[]{-2000, 0, 500}) {
+            LrcLines shifted = LrcLines.parse("[offset:" + offset + "]\n[00:03]C\n[00:01]A\n[00:02]B");
+            long[] times = offset == -2000 ? new long[]{0, 1000}
+                    : new long[]{1000 + offset, 2000 + offset, 3000 + offset};
+            for (int i = 0; i < times.length; i++) {
+                long t = times[i];
+                that(shifted.indexAt(t - 1) == i - 1 && shifted.indexAt(t) == i && shifted.indexAt(t + 1) == i,
+                        "seek around " + t + " offset " + offset);
+                that(shifted.nextTime(i - 1) == t, "next lyric agrees with seek at " + t);
+            }
+            if (offset == -2000) that("A B".equals(shifted.text(0)), "collisions retain both texts in input order");
+        }
         that(LrcLines.parse("plain text only").isEmpty() && LrcLines.parse(null).isEmpty(), "untimed text is empty");
         that(LrcLines.EMPTY.text(LrcLines.EMPTY.indexAt(1000)) == null, "empty has no text");
     }

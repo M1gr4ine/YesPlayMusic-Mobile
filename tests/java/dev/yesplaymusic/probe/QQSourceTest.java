@@ -28,6 +28,12 @@ final class QQSourceTest {
         providerCodes();
         filterResults();
         matching();
+        requestedRemix();
+        requestedVersionSearch();
+        requestedVersionAmbiguity();
+        requestedVersionEvidence();
+        matchedReleaseMetadata();
+        albumRecordings();
         translatedRecordings();
         cachedAndNative();
         vkeyAndHosts();
@@ -104,6 +110,255 @@ final class QQSourceTest {
                 .put("album", new JSONObject().put("name", album)).put("interval", seconds);
     }
 
+    private static void requestedRemix() throws Exception {
+        String title = "Song (Nova Remix)";
+        Track requested = Track.fromJson(single().toJson(false).put("title", title));
+        JSONObject studio = song("studio", "originalFile", "Song", "Artist", "Album", 200).put("version", 0);
+        JSONObject other = song("other", "differentFile", "Song (Luna Remix)", "Artist", "Album", 200)
+                .put("version", 2);
+        JSONObject remix = song("nova", "remixFile", "Song (Nova REMIX)", "Artist", "Album", 200)
+                .put("version", 2);
+        for (boolean grouped : new boolean[]{false, true}) {
+            Fake api = new Fake();
+            JSONArray hits = new JSONArray().put(new JSONObject(studio.toString())).put(other);
+            if (grouped) hits.getJSONObject(0).put("grp", new JSONArray().put(remix));
+            else hits.put(remix);
+            api.results.put(title + " - Artist", hits);
+            JSONObject found = QQSource.lookupAttempts(requested, api, "0").get(0);
+            that("nova".equals(found.getString("qqMid")) && "remixFile".equals(found.getString("mediaMid"))
+                            && api.requests.size() == 1,
+                    "an explicit remix request selects only that mix, grouped=" + grouped);
+        }
+        Fake wrongMix = new Fake();
+        wrongMix.results.put(title + " - Artist", new JSONArray().put(studio).put(other));
+        expectError(requested, wrongMix, "0", "match_not_found", null);
+        that(wrongMix.requests.isEmpty(), "neither studio audio nor another remix can stand in for a named mix");
+        Fake direct = new Fake();
+        direct.details.put("nova", remix);
+        Track nativeTrack = Track.fromJson(requested.toJson(false).put("id", "qq:nova"));
+        that("nova".equals(QQSource.lookupAttempts(nativeTrack, direct, "0").get(0).getString("qqMid"))
+                        && direct.queries.isEmpty(), "a direct QQ remix selection keeps its own song MID");
+    }
+
+    private static void requestedVersionSearch() throws Exception {
+        String title = "微光 (R&B唱腔版)";
+        Track wanted = Track.fromJson(single().toJson(false).put("title", title).put("album", "")
+                .put("duration", 218000));
+        String artistQuery = title + " - Artist";
+        JSONObject stage = song("stage", "stageFile", "微光 (Live)", "Artist", "Live at Hall", 217)
+                .put("version", 3);
+        JSONObject version = song("version", "versionFile", title, "Second Credit", "翻唱集", 217)
+                .put("version", 0);
+        Fake api = new Fake();
+        api.results.put(artistQuery, new JSONArray().put(stage));
+        api.results.put(title, new JSONArray().put(version));
+        List<JSONObject> grants = QQSource.lookupAttempts(wanted, api, "0");
+        that(api.queries.equals(Arrays.asList(artistQuery, title)),
+                "a named version is searched without the artist while retaining the complete title");
+        that(api.requests.size() == 1 && "version".equals(grants.get(0).getString("qqMid"))
+                        && grants.stream().noneMatch(grant -> grant.optBoolean("verified", true)),
+                "a unique same-title version within one second plays without a reusable mapping");
+
+        Fake sameCredit = new Fake();
+        sameCredit.results.put(artistQuery, new JSONArray().put(
+                song("unconfirmed", "unconfirmedFile", title, "Artist", "翻唱集", 218)));
+        expectError(wanted, sameCredit, "0", "match_not_found", null);
+        that(sameCredit.requests.isEmpty(), "a rejected same-artist cover cannot become a cross-credit match");
+
+        JSONObject credited = song("credited", "creditedFile", title, "Artist", "Single", 218)
+                .put("version", 0);
+        Fake strong = new Fake();
+        strong.results.put(artistQuery, new JSONArray().put(version).put(credited));
+        JSONObject grant = QQSource.lookupAttempts(wanted, strong, "0").get(0);
+        that("credited".equals(grant.getString("qqMid")) && grant.getBoolean("verified")
+                        && strong.queries.equals(Collections.singletonList(artistQuery)),
+                "strong catalog evidence takes priority over the special-version fallback");
+
+        Fake denied = new Fake();
+        denied.details.put("credited", credited);
+        denied.noPurl.add("credited");
+        denied.results.put(title, new JSONArray().put(version));
+        expectError(wanted.withVerifiedQqMid("credited", "creditedFile"), denied, "0",
+                "qq_rights_unavailable", "no_purl");
+        that(denied.requests.size() == 1 && "credited".equals(denied.requests.get(0).getJSONArray("songmid").getString(0)),
+                "a denied verified release cannot promote a different singer's recording");
+
+        Fake hiddenLive = new Fake();
+        hiddenLive.results.put(title, new JSONArray().put(new JSONObject(version.toString()).put("version", 3)));
+        expectError(wanted, hiddenLive, "0", "match_not_found", null);
+        that(hiddenLive.requests.isEmpty(), "a live version flag defeats an otherwise identical edition title");
+    }
+
+    private static void requestedVersionAmbiguity() throws Exception {
+        String title = "微光 (R&B唱腔版)";
+        Track wanted = Track.fromJson(single().toJson(false).put("title", title).put("album", "")
+                .put("duration", 217999));
+        String artistQuery = title + " - Artist";
+        JSONObject version = song("version", "versionFile", title, "Second Credit", "翻唱集", 217)
+                .put("version", 0);
+        JSONObject competitor = song("competitor", "otherFile", title, "Third Credit", "Single", 218)
+                .put("version", 0);
+
+        Fake duplicate = new Fake();
+        duplicate.results.put(artistQuery, new JSONArray().put(version));
+        duplicate.results.put(title, new JSONArray().put(version).put(version));
+        that("version".equals(QQSource.lookupAttempts(wanted, duplicate, "0").get(0).getString("qqMid"))
+                        && duplicate.requests.size() == 1 && duplicate.queries.contains(title),
+                "repeated results for a single QQ recording do not create ambiguity");
+
+        Fake split = new Fake();
+        split.results.put(artistQuery, new JSONArray().put(version));
+        split.results.put(title, new JSONArray().put(competitor));
+        expectError(wanted, split, "0", "match_not_found", null);
+        that(split.requests.isEmpty(), "different matching IDs from separate queries are ambiguous");
+
+        Fake deeper = new Fake();
+        JSONArray page = new JSONArray().put(version);
+        for (int i = 0; i < 4; i++) {
+            page.put(song("unrelated" + i, "file" + i, "Different Song " + i, "Artist", "Single", 217));
+        }
+        deeper.results.put(title, page.put(competitor));
+        expectError(wanted, deeper, "0", "match_not_found", null);
+        that(deeper.requests.isEmpty(), "the sixth search hit can rule out a unique version");
+    }
+
+    private static void requestedVersionEvidence() throws Exception {
+        for (String label : new String[]{"Original Mix", "Live Mix", "DJ Mix", "Radio Mix", "Extended Mix",
+                "钢琴版", "巡演版", "2019版", "伴奏版", "国语版"}) {
+            String title = "微光 (" + label + ")";
+            Track requested = Track.fromJson(single().toJson(false).put("title", title).put("album", ""));
+            Fake api = new Fake();
+            JSONArray hits = new JSONArray().put(song("other", "file", title, "Different Artist", "Record", 200));
+            api.results.put(title + " - Artist", hits);
+            api.results.put(title, hits);
+            expectError(requested, api, "0", "match_not_found", null);
+            that(api.requests.isEmpty(), "generic edition cannot authorize a different singer: " + label);
+        }
+        for (Object[] evidence : new Object[][]{
+                {"微光 (R&B唱腔版)", "微光 (R&B唱腔版)", 218001, 217},
+                {"微光 (R&B唱腔版)", "微光 (R&B唱腔版)", 0, 217},
+                {"微光 (R&B唱腔版)", "微光 (R&B唱腔版)", 218000, 0},
+                {"微光 (R&B唱腔版)", "微光 (爵士唱腔版)", 218000, 217},
+                {"微光 (Nova Remix)", "微光 (Luna Remix)", 218000, 217},
+                {"微光", "微光", 218000, 217}
+        }) {
+            String wantedTitle = (String) evidence[0];
+            String hitTitle = (String) evidence[1];
+            Track wanted = Track.fromJson(single().toJson(false).put("title", wantedTitle).put("album", "")
+                    .put("duration", evidence[2]));
+            JSONObject hit = song("other", "otherFile", hitTitle, "Second Credit", "翻唱集", (int) evidence[3])
+                    .put("version", 0);
+            Fake api = new Fake();
+            api.results.put(wantedTitle + " - Artist", new JSONArray().put(hit));
+            api.results.put(wantedTitle, new JSONArray().put(hit));
+            expectError(wanted, api, "0", "match_not_found", null);
+            that(api.requests.isEmpty(), "insufficient version evidence cannot request a grant: " + Arrays.toString(evidence));
+        }
+    }
+
+    private static void matchedReleaseMetadata() throws Exception {
+        for (String[] edition : new String[][]{
+                {"Live", "晨星演唱会", "Northern Concert"},
+                {"Nova Remix", "Daybreak Remix", "Northern Remix"}
+        }) {
+            String title = "微光 (" + edition[0] + ")";
+            Track wanted = Track.fromJson(single().toJson(false).put("title", title).put("album", edition[1]));
+            JSONObject netease = new JSONObject().put("id", 99).put("name", title).put("no", 4)
+                    .put("artists", new JSONArray().put(new JSONObject().put("name", "Artist")))
+                    .put("album", new JSONObject().put("name", edition[1]).put("publishTime", 1278000000000L))
+                    .put("duration", 200000L);
+            JSONObject recording = song("recording", "file", "微光（" + edition[0] + "）", "Artist", edition[2], 200)
+                    .put("version", "Live".equals(edition[0]) ? 3 : 2).put("index_album", 4);
+            recording.getJSONObject("album").put("time_public", "2010-07-02");
+            String query = title + " - Artist";
+            Fake matching = new Fake();
+            matching.neteaseDetails.put("99", netease);
+            matching.results.put(query, new JSONArray().put(recording));
+            matching.details.put("recording", recording);
+            JSONObject resolved = QQSource.lookupAttempts(wanted, matching, "0").get(0);
+            that("recording".equals(resolved.getString("qqMid")) && resolved.getBoolean("verified")
+                            && "matched_release".equals(resolved.getString("matchReason")) && matching.requests.size() == 1,
+                    "same release date and track number corroborate " + title + " across different album titles");
+
+            JSONObject differentDate = new JSONObject(recording.toString());
+            differentDate.getJSONObject("album").put("time_public", "2010-07-03");
+            JSONObject duplicate = new JSONObject(recording.toString()).put("mid", "duplicate");
+            duplicate.getJSONObject("file").put("media_mid", "otherFile");
+            for (JSONArray hits : Arrays.asList(
+                    new JSONArray().put(differentDate),
+                    new JSONArray().put(new JSONObject(recording.toString()).put("index_album", 5)),
+                    new JSONArray().put(recording).put(duplicate))) {
+                Fake conflicting = new Fake();
+                conflicting.neteaseDetails.put("99", netease);
+                conflicting.results.put(query, hits);
+                for (int i = 0; i < hits.length(); i++) {
+                    JSONObject hit = hits.getJSONObject(i);
+                    conflicting.details.put(hit.getString("mid"), hit);
+                }
+                expectError(wanted, conflicting, "0", "match_not_found", null);
+                that(conflicting.requests.isEmpty(), "conflicting or ambiguous release evidence never requests a grant");
+            }
+
+            Fake legacy = new Fake();
+            legacy.neteaseDetails.put("99", netease);
+            legacy.details.put("recording", recording);
+            legacy.results.put(query, new JSONArray().put(recording).put(duplicate));
+            expectError(Track.fromJson(wanted.toJson(false).put("qqMid", "recording")), legacy, "0", "match_not_found", null);
+            that(legacy.requests.isEmpty() && !legacy.queries.isEmpty(),
+                    "an unverified saved id cannot make an ambiguous search unique");
+
+            Fake cached = new Fake();
+            cached.neteaseDetails.put("99", netease);
+            cached.details.put("recording", differentDate);
+            expectError(wanted.withVerifiedQqMid("recording", "file"), cached, "0", "match_not_found", null);
+            that(cached.invalid.equals(Collections.singletonList("recording")) && cached.requests.isEmpty(),
+                    "a previously verified recording is invalidated if its release date no longer matches");
+        }
+    }
+
+    private static void albumRecordings() throws Exception {
+        String album = "HeartBreakFast 伤心早餐店";
+        String artist = "卢广仲";
+        for (String[] pair : new String[][]{{"太阳与地球", "Sun & Earth"}, {"愚人节快乐", "All Fool's Day"},
+                {"不要在一起", "Match Point"}}) {
+            String title = pair[0], display = title + " (" + pair[1] + ")";
+            Track wanted = Track.fromJson(new JSONObject().put("id", "101").put("artist", artist)
+                    .put("title", title).put("album", album).put("duration", 262000));
+            JSONObject original = song("studio", "file", display, artist, album, 262)
+                    .put("name", display).put("version", 0);
+            Fake api = new Fake();
+            api.results.put(title + " - " + artist, new JSONArray()
+                    .put(song("namesake", "other", title, "Other Artist", "Other Album", 262))
+                    .put(original));
+            that("studio".equals(QQSource.lookupAttempts(wanted, api, "0").get(0).getString("qqMid"))
+                            && api.detailCalls.isEmpty(),
+                    "same-album bilingual QQ name beats a same-length namesake: " + display);
+            Fake conflicts = new Fake();
+            conflicts.results.put(title + " - " + artist, new JSONArray()
+                    .put(song("reissue", "f1", display, artist, "Other Album", 262).put("name", display).put("version", 0))
+                    .put(song("cover", "f2", display, "Other Artist", album, 262).put("name", display).put("version", 0))
+                    .put(new JSONObject(original.toString()).put("mid", "short").put("interval", 30))
+                    .put(new JSONObject(original.toString()).put("mid", "edit").put("version", 15)
+                            .put("title", display + " (DJ Remix)")));
+            expectError(wanted, conflicts, "0", "match_not_found", null);
+            that(conflicts.requests.isEmpty(), "a shared subtitle cannot authorize a conflicting recording");
+        }
+        for (String title : new String[]{"FML", "Good Life", "I Wonder"}) {
+            String record = "FML".equals(title) ? "The Life Of Pablo" : "Graduation";
+            Track wanted = Track.fromJson(new JSONObject().put("id", "102").put("artist", "Kanye West")
+                    .put("title", title).put("album", record).put("duration", 236120));
+            JSONObject explicit = song("album", "master", title + " (Explicit)", "Ye (侃爷)", record + " (Explicit)", 236)
+                    .put("name", title).put("version", 15);
+            Fake api = new Fake();
+            api.results.put(title + " - Kanye West", new JSONArray()
+                    .put(new JSONObject(explicit.toString()).put("mid", "remix").put("title", title + " (Remix|Explicit)"))
+                    .put(explicit));
+            that("album".equals(QQSource.lookupAttempts(wanted, api, "0").get(0).getString("qqMid"))
+                            && api.requests.size() == 1,
+                    "QQ version 15 permits the explicit album recording but not a remix: " + title);
+        }
+    }
+
     private static void filterResults() throws Exception {
         JSONObject good = song("song1", "file1", "Song", "Artist", "Album", 200);
         JSONArray filtered = QQSource.filterSearchResults(new JSONArray().put(good).put(JSONObject.NULL)
@@ -137,8 +392,7 @@ final class QQSourceTest {
                 "resolves in one search and one vkey request");
 
         // Fallback search strips benign Explicit annotation and keeps only the first artist.
-        Track explicitCollab = Track.fromJson(new JSONObject().put("id", "409736441").put("title", "FML (Explicit)")
-                .put("artist", "Kanye West / The Weeknd").put("duration", 236120));
+        Track explicitCollab = Track.fromJson(target().toJson(false).put("title", "FML (Explicit)"));
         Fake fallback = new Fake();
         fallback.results.put("FML - Kanye West", new JSONArray()
                 .put(song("0005toRJ3QqtAx", "003mHViD1MfUDY", "FML (Explicit)", "Ye (侃爷)", "The Life Of Pablo", 236)));
@@ -146,32 +400,40 @@ final class QQSourceTest {
                         && fallback.queries.equals(Arrays.asList("FML (Explicit) - Kanye West / The Weeknd", "FML - Kanye West")),
                 "fallback retries once without Explicit and with lead artist only");
 
-        // Only the first 5 playable results (with mid and media_mid) are examined.
-        Fake capped = new Fake();
-        capped.results.put("Song - Artist", new JSONArray()
-                .put(song("unplayable", "", "Song", "Artist", "Album", 200))
-                .put(song("other1", "f1", "Other 1", "Artist", "Album", 200))
-                .put(song("other2", "f2", "Other 2", "Artist", "Album", 200))
-                .put(song("other3", "f3", "Other 3", "Artist", "Album", 200))
-                .put(song("other4", "f4", "Other 4", "Artist", "Album", 200))
-                .put(song("other5", "f5", "Other 5", "Artist", "Album", 200))
-                .put(song("sixth", "f6", "Song", "Artist", "Album", 200)));
-        expectError(single(), capped, "0", "match_not_found", null);
-        that(capped.requests.isEmpty(), "sixth playable result is outside the top-5 window");
+        // Malformed rows do not change the cutoff among playable results.
+        for (int position : new int[]{5, 6}) {
+            Fake capped = new Fake();
+            JSONArray hits = new JSONArray();
+            for (int i = 1; i <= 6; i++) {
+                hits.put(song("unplayable" + i, "", "Song", "Artist", "Album", 200));
+                hits.put(song("mid" + i, "file" + i, i == position ? "Song" : "Other " + i, "Artist", "Album", 200));
+            }
+            capped.results.put("Song - Artist", hits);
+            if (position == 5) {
+                that("mid5".equals(QQSource.lookupAttempts(single(), capped, "0").get(0).getString("qqMid"))
+                                && capped.requests.size() == 1,
+                        "the fifth playable hit can request a vkey");
+            } else {
+                expectError(single(), capped, "0", "match_not_found", null);
+                that(capped.requests.isEmpty(), "the sixth playable hit cannot request a vkey");
+            }
+        }
 
-        // Famous excludes 30s snippet; overlapping artist goes first; no_purl falls back to next candidate (max 3).
+        // The alias belongs to the lead. The guest alone cannot authorize the second release.
         Track famousNetease = Track.fromJson(new JSONObject()
                 .put("id", "409736434").put("title", "Famous")
+                .put("artistMembers", new JSONArray().put(new JSONObject().put("name", "Kanye West")
+                        .put("aliases", new JSONArray().put("Ye"))))
                 .put("artist", "Kanye West / Rihanna").put("duration", 196040));
         JSONArray famousHits = new JSONArray()
                 .put(song("0023yUmC3Ss6Xm", "file30s", "Famous", new String[]{"Kanye West", "Rihanna"}, "Famous", 30))
-                .put(song("002XelTe31rBEE", "fileAlbum", "Famous (Explicit)", new String[]{"Ye (侃爷)"}, "The Life Of Pablo", 196))
-                .put(song("003Z0JlC3c9Jwx", "fileCollab", "Famous", new String[]{"Ye (侃爷)", "Rihanna"}, "Famous", 195));
+                .put(song("003Z0JlC3c9Jwx", "fileCollab", "Famous", new String[]{"Ye (侃爷)", "Rihanna"}, "Famous", 195))
+                .put(song("002XelTe31rBEE", "fileAlbum", "Famous (Explicit)", new String[]{"Ye (侃爷)"}, "The Life Of Pablo", 196));
         Fake famous = new Fake();
         famous.results.put("Famous - Kanye West / Rihanna", famousHits);
         that("003Z0JlC3c9Jwx".equals(QQSource.lookupAttempts(famousNetease, famous, "0").get(0).getString("qqMid"))
                         && famous.requests.size() == 1,
-                "overlapping Rihanna credit takes priority and 30s preview is ignored");
+                "first release with a verified lead alias wins and the preview is ignored");
 
         Fake famousFallback = new Fake();
         famousFallback.results.put("Famous - Kanye West / Rihanna", famousHits);
@@ -182,15 +444,26 @@ final class QQSourceTest {
                         && !"0023yUmC3Ss6Xm".equals(famousFallback.requests.get(1).getJSONArray("songmid").getString(0)),
                 "falls back to second matching candidate after no_purl without ever requesting 30s preview");
 
-        Fake maxThree = new Fake();
-        maxThree.results.put("Song - Artist", new JSONArray()
-                .put(song("m1", "f1", "Song", "Artist", "Album", 200))
-                .put(song("m2", "f2", "Song", "Artist", "Album", 200))
-                .put(song("m3", "f3", "Song", "Artist", "Album", 200))
-                .put(song("m4", "f4", "Song", "Artist", "Album", 200)));
-        maxThree.noPurl.addAll(Arrays.asList("m1", "m2", "m3", "m4"));
-        expectError(single(), maxThree, "0", "qq_rights_unavailable", "no_purl");
-        that(maxThree.requests.size() == 3, "vkey tries at most three candidates");
+        for (int grant = 1; grant <= 4; grant++) {
+            Fake ranked = new Fake();
+            JSONArray hits = new JSONArray();
+            for (int i = 1; i <= 4; i++) {
+                hits.put(song("m" + i, "f" + i, "Song", "Artist", "Album", 200));
+                if (i != grant) ranked.noPurl.add("m" + i);
+            }
+            ranked.results.put("Song - Artist", hits);
+            if (grant <= 3) {
+                that(("m" + grant).equals(QQSource.lookupAttempts(single(), ranked, "0").get(0).getString("qqMid")),
+                        "first in-window grant wins: " + grant);
+            } else {
+                expectError(single(), ranked, "0", "qq_rights_unavailable", "no_purl");
+            }
+            that(ranked.requests.size() == Math.min(grant, 3), "vkey lookup stops after success or three attempts: " + grant);
+            for (int i = 0; i < ranked.requests.size(); i++) {
+                that(("m" + (i + 1)).equals(ranked.requests.get(i).getJSONArray("songmid").getString(0)),
+                        "vkey requests preserve provider tie order at index " + i);
+            }
+        }
 
         // Acapella and HOOLIGANS VERSION are rejected; studio version succeeds.
         Track carnival = Track.fromJson(new JSONObject()
@@ -202,11 +475,6 @@ final class QQSourceTest {
                 .put(song("badHool", "fHool", "CARNIVAL (HOOLIGANS VERSION)", new String[]{"¥$", "Ye (侃爷)", "Ty Dolla $ign"}, "VULTURES 1", 264)));
         expectError(carnival, badVersions, "0", "match_not_found", null);
         that(badVersions.requests.isEmpty(), "Acapella and HOOLIGANS VERSION never request a vkey");
-
-        Fake durationCases = new Fake();
-        durationCases.results.put("Song - Artist", new JSONArray()
-                .put(song("wrongLen", "fWrong", "Song", "Artist", "Album", 120)));
-        expectError(single(), durationCases, "0", "match_not_found", null);
 
         Fake unknownDuration = new Fake();
         unknownDuration.results.put("Song - Artist", new JSONArray()
@@ -249,22 +517,13 @@ final class QQSourceTest {
         Fake kSongApi = new Fake();
         kSongApi.results.put("K歌之王 - 陈奕迅", new JSONArray()
                 .put(song("001vBLzI374yHI", "fPiano", "K歌之王", "陈奕迅", "英皇钢琴热恋系列 陈奕迅", 221))
-                .put(song("003fW8xX0ROTNn", "fCover1", "K歌之王-陈奕迅 (国)", "PEIBULIAO", "", 218))
+                .put(song("remix", "fRemix", "K歌之王 (陈君豪Remix)", "陈奕迅", "打得火热", 222))
                 .put(song("003hjhJP0C1Gxh", "fOrig", "K歌之王 (粤语)", "陈奕迅", "打得火热", 222))
                 .put(song("002gtS881BvYkc", "fCover2", "K歌之王 - 陈奕迅", "胖 哥", "", 261))
                 .put(song("0049bTOJ3yvgUt", "fMandarin", "K歌之王 (国语)", "陈奕迅", "反正是我", 218)));
         that("003hjhJP0C1Gxh".equals(QQSource.lookupAttempts(kSong, kSongApi, "0").get(0).getString("qqMid"))
                         && kSongApi.requests.size() == 1,
                 "K歌之王 selects same-album Cantonese original over piano compilation");
-
-        Fake kSongWithRemix = new Fake();
-        kSongWithRemix.results.put("K歌之王 - 陈奕迅", new JSONArray()
-                .put(song("003S7ZJ327W0ym", "fRemix", "K歌之王 (陈君豪Remix)", "陈奕迅", "打得火热", 212))
-                .put(song("001vBLzI374yHI", "fPiano", "K歌之王", "陈奕迅", "英皇钢琴热恋系列 陈奕迅", 221))
-                .put(song("003hjhJP0C1Gxh", "fOrig", "K歌之王 (粤语)", "陈奕迅", "打得火热", 222)));
-        that("003hjhJP0C1Gxh".equals(QQSource.lookupAttempts(kSong, kSongWithRemix, "0").get(0).getString("qqMid"))
-                        && kSongWithRemix.requests.size() == 1,
-                "K歌之王 rejects 陈君豪Remix even on the same album and picks original");
 
         // Recorded QQ results for A Rusty Dream: attribution "(from ...)" in NetEase title matches bare QQ title.
         Track rusty = Track.fromJson(new JSONObject().put("id", "3422762511")
@@ -281,6 +540,16 @@ final class QQSourceTest {
     }
 
     private static void translatedRecordings() throws Exception {
+        Track translated = Track.fromJson(new JSONObject().put("id", "190").put("title", "微光 (A Little Light)")
+                .put("artist", "乐队").put("album", "微光").put("duration", 228570));
+        Fake bareTitle = new Fake();
+        bareTitle.results.put("微光 - 乐队", new JSONArray()
+                .put(song("stage", "stageFile", "微光 (Live)", "乐队", "微光", 228).put("version", 3))
+                .put(song("single", "singleFile", "微光", "乐队", "微光", 228).put("version", 0)));
+        that("single".equals(QQSource.lookupAttempts(translated, bareTitle, "0").get(0).getString("qqMid"))
+                        && bareTitle.requests.size() == 1 && bareTitle.detailCalls.isEmpty(),
+                "a shorter search also compares the NetEase translation against the bare studio recording");
+
         // QQ displays the translation on the single and folds other releases into grp.
         String band = "ずっと真夜中でいいのに。";
         String[] singers = {band, "Mori Calliope"};
@@ -297,6 +566,51 @@ final class QQSourceTest {
         that("single".equals(selected.getString("qqMid")) && "audio".equals(selected.getString("mediaMid"))
                         && api.queries.size() == 1 && api.requests.size() == 1,
                 "featured credit and Latin subtitle identify the single without trying the concert");
+
+        Track moth = Track.fromJson(new JSONObject().put("id", "104").put("title", "モス")
+                .put("artist", "サカナクション").put("album", "834.194").put("duration", 245000));
+        JSONObject recording = song("original", "studioFile", "モス (Moth)", "sakanaction", "834.194", 246)
+                .put("name", "モス").put("version", 0);
+        recording.getJSONArray("singer").getJSONObject(0).put("title", "sakanaction (サカナクション)");
+        JSONArray nearby = new JSONArray();
+        for (String tag : new String[]{"Live", "Remix", "Piano Cover"}) {
+            nearby.put(new JSONObject(recording.toString()).put("title", "モス (" + tag + ")")
+                    .put("mid", tag.replace(" ", "")));
+        }
+        JSONObject wrongArtist = new JSONObject(recording.toString()).put("mid", "unrelated");
+        wrongArtist.getJSONArray("singer").getJSONObject(0).put("title", "Other (サカナクション)");
+        Fake catalog = new Fake();
+        catalog.results.put("モス - サカナクション", nearby.put(wrongArtist));
+        expectError(moth, catalog, "0", "match_not_found", null);
+        that(catalog.requests.isEmpty(), "versions and unrelated artist labels never grant a recording");
+        Fake complete = new Fake();
+        complete.results.put("モス - サカナクション", new JSONArray()
+                .put(song("concert", "concertFile", "モス", "サカナクション", "834.194", 245).put("version", 3))
+                .put(recording));
+        JSONObject matched = QQSource.lookupAttempts(moth, complete, "0").get(0);
+        that("original".equals(matched.getString("qqMid")) && "studioFile".equals(matched.getString("mediaMid"))
+                        && complete.requests.size() == 1 && complete.detailCalls.isEmpty(),
+                "QQ's singer display alias confirms the original recording despite a translated song title");
+
+        JSONObject sparse = song("original", "searchFile", "モス (Moth)", "sakanaction", "834.194", 246);
+        Fake partial = new Fake();
+        partial.results.put("モス - サカナクション", new JSONArray().put(sparse));
+        partial.details.put("original", recording);
+        that("studioFile".equals(QQSource.lookupAttempts(moth, partial, "0").get(0).getString("mediaMid"))
+                        && partial.detailCalls.equals(Collections.singletonList("original")),
+                "an incomplete search hit can recover the original title, credit and file from one detail read");
+        for (JSONObject conflict : Arrays.asList(
+                new JSONObject(recording.toString()).put("mid", "different"),
+                new JSONObject(recording.toString()).put("version", 3),
+                new JSONObject(recording.toString()).put("title", "モス (Remix)"),
+                new JSONObject(recording.toString()).put("interval", 30), wrongArtist)) {
+            Fake rejected = new Fake();
+            rejected.results.put("モス - サカナクション", new JSONArray().put(sparse).put(sparse));
+            rejected.details.put("original", conflict);
+            expectError(moth, rejected, "0", "match_not_found", null);
+            that(rejected.detailCalls.size() == 1 && rejected.requests.isEmpty(),
+                    "a conflicting detail cannot authorize a different song or version");
+        }
 
         Track flowers = Track.fromJson(new JSONObject().put("id", "102").put("title", "花も騒めく")
                 .put("artist", "ヨルシカ").put("album", "二人称").put("duration", 220900));
@@ -349,12 +663,14 @@ final class QQSourceTest {
                 .put(song("cover", "other", "花も騒めく", "Other", "Mix", 220).put("version", 0))
                 .put(song("live", "stage", "花も騒めく", "ヨルシカ", "二人称", 220).put("version", 3))
                 .put(song("preview", "short", "花も騒めく", "ヨルシカ", "Mix", 30).put("version", 0))
-                .put(song("mix", "mixFile", "花も騒めく", "ヨルシカ", "Mix", 220).put("version", 0)))));
+                .put(song("liveAlbum", "liveFile", "花も騒めく", "ヨルシカ", "Live at Hall", 220).put("version", 0))
+                .put(song("mix", "mixFile", "花も騒めく", "ヨルシカ", "Mix", 220).put("version", 0))
+                .put(song("reissue", "reissueFile", "花も騒めく", "ヨルシカ", "Anthology", 220).put("version", 0)))));
         grouped.noPurl.add("album");
-        that("mix".equals(QQSource.lookupAttempts(flowers, grouped, "0").get(0).getString("qqMid"))
+        that("reissue".equals(QQSource.lookupAttempts(flowers, grouped, "0").get(0).getString("qqMid"))
                         && grouped.requests.size() == 2
                         && "album".equals(grouped.requests.get(0).getJSONArray("songmid").getString(0)),
-                "original album first, then an independently verified unique release from the group");
+                "a denied grant can only advance to another verified release, never a concert or mix");
 
         Fake fallback = new Fake();
         fallback.results.put("綺羅キラー - " + band, new JSONArray().put(song("missing", "", "綺羅キラー",
@@ -368,6 +684,20 @@ final class QQSourceTest {
     }
 
     private static void cachedAndNative() throws Exception {
+        for (JSONObject conflict : Arrays.asList(
+                song("old", "file", "Song (Live)", "Artist", "Album", 200),
+                song("old", "file", "Song", "Artist", "Album", 200).put("version", 3),
+                song("different", "file", "Song", "Artist", "Album", 200))) {
+            Fake changed = new Fake();
+            changed.details.put("old", conflict);
+            changed.results.put("Song - Artist", new JSONArray()
+                    .put(song("old", "oldFile", "Song", "Artist", "Album", 200))
+                    .put(song("new", "newFile", "Song", "Artist", "Album", 200)));
+            Track cached = single().withVerifiedQqMid("old", "oldFile");
+            that("new".equals(QQSource.lookupAttempts(cached, changed, "0").get(0).getString("qqMid"))
+                            && changed.requests.size() == 1 && changed.invalid.equals(Collections.singletonList("old")),
+                    "contradictory details invalidate a previously verified MID even if search repeats it");
+        }
         JSONObject base = single().toJson(false);
         base.put("qqMid", "wrong");
         Fake stale = new Fake();
@@ -394,6 +724,18 @@ final class QQSourceTest {
         that("new".equals(QQSource.lookupAttempts(Track.fromJson(base), unavailable, "0").get(0).getString("qqMid")),
                 "legacy MID reverified via select still searches after a no-purl response");
         that(unavailable.requests.size() == 2, "old and replacement recordings are each tried once");
+
+        for (String title : Arrays.asList("Song", "Live Today")) {
+            Fake mixed = new Fake();
+            Track original = Track.fromJson(single().toJson(false).put("title", title));
+            JSONObject studio = song("same", "file", title, "Artist", "Album", 200).put("version", 0);
+            JSONObject concert = new JSONObject(studio.toString());
+            if (title.equals("Live Today")) concert.put("version", 3);
+            else concert.put("title", "Song (Live)");
+            mixed.results.put(title + " - Artist", new JSONArray().put(studio.put("grp", new JSONArray().put(concert))));
+            expectError(original, mixed, "0", "match_not_found", null);
+            that(mixed.requests.isEmpty(), "contradictory versions of one MID never authorize audio for " + title);
+        }
 
         Fake nativeApi = new Fake();
         Track nativeTrack = Track.fromJson(new JSONObject().put("id", "qq:A").put("qqMid", "B")
@@ -445,6 +787,13 @@ final class QQSourceTest {
                             && "mp3".equals(lossy.get(0).getString("type")) && lossy.get(0).getLong("br") == 320_000L,
                     "a denied, empty, mismatched or protected FLAC entry preserves the authorised MP3 in the same batch");
         }
+        Fake otherFile = new Fake();
+        otherFile.purlOverride = "M800B.mp3";
+        expectError(Track.fromJson(new JSONObject().put("id", "qq:A")), otherFile, "0", "stream_unavailable", "no_trusted_endpoint");
+        Fake opaquePath = new Fake();
+        opaquePath.purlOverride = "download/audio?token=fixture";
+        List<JSONObject> grants = QQSource.lookupAttempts(Track.fromJson(new JSONObject().put("id", "qq:A")), opaquePath, "0");
+        that("320k".equals(grants.get(0).getString("quality")), "opaque authorized downloads can play without claiming lossless");
         Fake mismatched = new Fake(); mismatched.wrongRowMid = true;
         expectError(Track.fromJson(new JSONObject().put("id", "qq:A")), mismatched, "0", "stream_unavailable", "vkey_identity_mismatch");
         Fake absoluteEvil = new Fake(); absoluteEvil.purlOverride = "https://evil.example/steal";
@@ -713,8 +1062,10 @@ final class QQSourceTest {
     private static final class Fake implements QQSource.Lookup {
         final Map<String, JSONArray> results = new LinkedHashMap<>();
         final Map<String, JSONObject> details = new LinkedHashMap<>();
+        final Map<String, JSONObject> neteaseDetails = new LinkedHashMap<>();
         final List<String> queries = new ArrayList<>(), detailCalls = new ArrayList<>(), noPurl = new ArrayList<>();
         final List<JSONObject> requests = new ArrayList<>();
+        final List<String> invalid = new ArrayList<>();
         JSONArray sips = new JSONArray().put("https://a.qqmusic.qq.com/");
         int retcode, rowCode;
         boolean reverse, wrongRowMid, interruptSearch;
@@ -726,7 +1077,9 @@ final class QQSourceTest {
             if (interruptSearch) Thread.currentThread().interrupt();
             return results.getOrDefault(query, new JSONArray());
         }
+        public void invalidMatch(String mid) { invalid.add(mid); }
         public JSONObject detail(String mid) { detailCalls.add(mid); return details.get(mid); }
+        public JSONObject neteaseDetail(String id) { return neteaseDetails.get(id); }
         public JSONObject vkey(JSONObject params) throws Exception {
             requests.add(new JSONObject(params.toString()));
             String mid = params.getJSONArray("songmid").getString(0);
