@@ -67,6 +67,7 @@
 }
 :root[data-ui="immersive"] .app-shell {
   --header-height: calc(76px + var(--safe-top));
+  --nav-inset: max(12px, calc((100% - 420px) / 2));
   padding-top: 0;
   background: var(--canvas);
 }
@@ -228,11 +229,10 @@
 :root[data-ui="immersive"] .playlist-card .cover,
 :root[data-ui="immersive"] .recent-track-cover { border-radius: 12px; box-shadow: none; }
 :root[data-ui="immersive"] .tab-bar {
-  right: max(28px, calc((100% - 350px)/2));
-  bottom: calc(9px + var(--safe-bottom));
-  left: max(28px, calc((100% - 350px)/2));
-  min-height: 58px;
-  padding: 4px;
+  inset-inline: var(--nav-inset);
+  bottom: calc(10px + var(--safe-bottom));
+  min-height: 62px;
+  padding: 5px;
   border: 1px solid var(--line);
   border-radius: 32px;
   background: var(--glass);
@@ -241,22 +241,21 @@
   flex-direction: row;
   gap: 6px;
   border-radius: 25px;
-  font-size: .76rem;
+  font-size: .8125rem;
 }
 :root[data-ui="immersive"] .tab-item.is-active {
   color: var(--ink);
   background: var(--surface-2);
 }
 :root[data-ui="immersive"] .tab-icon,
-:root[data-ui="immersive"] .tab-icon svg { width: 20px; height: 20px; }
-:root[data-ui="immersive"] .tab-icon { flex-basis: 20px; }
+:root[data-ui="immersive"] .tab-icon svg { width: 22px; height: 22px; }
+:root[data-ui="immersive"] .tab-icon { flex-basis: 22px; }
 :root[data-ui="immersive"] .mini-player {
-  right: 16px;
-  bottom: calc(76px + var(--safe-bottom));
-  left: 16px;
-  min-height: 68px;
-  padding: 8px 9px;
-  border-radius: 21px;
+  inset-inline: calc(var(--nav-inset) + 10px);
+  bottom: calc(80px + var(--safe-bottom));
+  min-height: 60px;
+  padding: 7px 9px;
+  border-radius: 19px;
   background: color-mix(in srgb, var(--surface) 93%, transparent);
   box-shadow: none;
 }
@@ -373,8 +372,8 @@
 }
 /* Keep touch targets available in narrow and landscape windows. */
 @media (max-width: 359px) {
-  :root[data-ui="immersive"] .tab-bar { right: 14px; left: 14px; }
-  :root[data-ui="immersive"] .tab-item { font-size: .69rem; }
+  :root[data-ui="immersive"] .app-shell { --nav-inset: 8px; }
+  :root[data-ui="immersive"] .tab-item { font-size: .76rem; }
   :root[data-ui="swiss"] .mini-player { padding-right: 6px; padding-left: 6px; }
 }
 @media (orientation: landscape) and (max-height: 500px) {
