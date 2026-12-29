@@ -43,7 +43,7 @@ import java.util.concurrent.Executors;
 /** Trusted packaged UI; audio and provider sessions are owned by native components. */
 public class MainActivity extends Activity {
     private static final String ORIGIN="appassets.androidplatform.net";
-    private static final Set<String> METHODS=new HashSet<>(Arrays.asList("home","search","playlist","album","artist","artistAlbums","songDetail","userPlaylists","loginStatus","sendCaptcha","loginCaptcha","lyrics","logout","qqStatus","qqSearch","qqLyrics","qqLogout","likeStatus","setLiked","recentHistory","ownedPlaylists","playlistAddTrack","playlistUpdate","playlistRemoveTracks","playlistReorder","matchTrack","cacheInfo","clearCache"));
+    private static final Set<String> METHODS=new HashSet<>(Arrays.asList("home","search","playlist","album","artist","artistAlbums","songDetail","userPlaylists","loginStatus","sendCaptcha","loginCaptcha","lyrics","logout","qqStatus","qqSearch","qqLyrics","qqLogout","likeStatus","setLiked","recentHistory","ownedPlaylists","playlistAddTrack","playlistUpdate","playlistRemoveTracks","playlistReorder","matchTrack","cacheInfo","clearCache","checkUpdate"));
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService requests=Executors.newFixedThreadPool(4);
     private WebView web;
@@ -53,6 +53,7 @@ public class MainActivity extends Activity {
     private boolean imeVisible;
     private int imeBottomDp;
     private boolean standby, chromeDark;
+    private final AppUpdater updater = new AppUpdater(this, requests, () -> chromeDark);
     private OrientationEventListener uprightWatcher;
     private boolean waitForUpright;
     private boolean batteryWatching;
@@ -86,7 +87,7 @@ public class MainActivity extends Activity {
                 if(request.isForMainFrame()||!"https".equals(uri.getScheme())||!imageHost(uri.getHost()))return empty();
                 return null;
             }
-            @Override public void onPageFinished(WebView view,String url){applyInsets();applyKeyboard();}
+            @Override public void onPageFinished(WebView view,String url){applyInsets();applyKeyboard();updater.checkOnce();}
         });
         web.setWebChromeClient(new WebChromeClient(){
             @Override public boolean onConsoleMessage(ConsoleMessage message){
@@ -124,8 +125,12 @@ public class MainActivity extends Activity {
     private void response(String id,String result,String error){main.post(()->{if(alive&&web!=null)web.evaluateJavascript("window.YPM&&window.YPM.resolve("+JSONObject.quote(id)+","+(result==null?"null":JSONObject.quote(result))+","+(error==null?"null":JSONObject.quote(error))+");",null);});}
     @Override public void onBackPressed(){handleBack();}
     private void handleBack(){if(!alive)return;if(web!=null)web.evaluateJavascript("window.YPM&&window.YPM.back?window.YPM.back():false",result->{if(alive&&!"true".equals(result))moveTaskToBack(true);});else moveTaskToBack(true);}
-    @Override protected void onResume(){super.onResume();watchBattery(true);if(waitForUpright)watchUpright(true);if(web!=null){web.onResume();web.evaluateJavascript("window.dispatchEvent(new Event('native-resume'))",null);}}
-    @Override protected void onPause(){super.onPause();watchBattery(false);watchUpright(false);if(web!=null)web.onPause();}
+    @Override protected void onResume(){super.onResume();watchBattery(true);if(waitForUpright)watchUpright(true);if(web!=null){web.onResume();web.evaluateJavascript("window.dispatchEvent(new Event('native-resume'))",null);}updater.onResume();}
+    @Override protected void onPause(){updater.onPause();super.onPause();watchBattery(false);watchUpright(false);if(web!=null)web.onPause();}
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) updater.showPending();
+    }
     private void watchBattery(boolean watch) {
         if (watch == batteryWatching) return;
         if (watch) {
@@ -173,7 +178,7 @@ public class MainActivity extends Activity {
         if(uprightWatcher.canDetectOrientation())uprightWatcher.enable();
         else{waitForUpright=false;setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);}
     }
-    @Override protected void onDestroy(){watchBattery(false);alive=false;if(Build.VERSION.SDK_INT>=33&&systemBack!=null)getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(systemBack);requests.shutdownNow();if(web!=null){web.removeJavascriptInterface("Native");if(web.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)web.getParent()).removeView(web);web.destroy();web=null;}super.onDestroy();}
+    @Override protected void onDestroy(){watchBattery(false);alive=false;updater.onDestroy();if(Build.VERSION.SDK_INT>=33&&systemBack!=null)getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(systemBack);requests.shutdownNow();if(web!=null){web.removeJavascriptInterface("Native");if(web.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)web.getParent()).removeView(web);web.destroy();web=null;}super.onDestroy();}
     private void clearLoginCookies(String provider, Runnable done) {
         main.post(() -> {
             android.webkit.CookieManager manager=android.webkit.CookieManager.getInstance();
@@ -228,6 +233,16 @@ public class MainActivity extends Activity {
     private class NativeBridge {
         @JavascriptInterface public void request(String id,String method,String args){
             if(id==null||id.length()>100||!METHODS.contains(method)||args==null||args.length()>100000){response(id==null?"":id,null,"请求参数不正确");return;}
+            if ("checkUpdate".equals(method)) {
+                main.post(() -> {
+                    if (!alive) return;
+                    updater.check().whenComplete((release, error) -> {
+                        if (error != null) response(id, null, "检查更新失败");
+                        else response(id, "{\"version\":" + JSONObject.quote(release == null ? "" : release.version) + "}", null);
+                    });
+                });
+                return;
+            }
             requests.execute(()->{try{
                 JSONObject input=new JSONObject(args);JSONObject result;if("cacheInfo".equals(method))result=cacheInfo();else if("clearCache".equals(method))result=clearCache();else if("recentHistory".equals(method))result=RecentPlaybackStore.get(MainActivity.this).execute(input);else result=method.startsWith("qq")?QQSource.get(MainActivity.this).execute(method,input):MusicApi.get(MainActivity.this).execute(method,input);
                 if ("logout".equals(method) || "qqLogout".equals(method)) { clearLoginCookies("qqLogout".equals(method) ? "qq" : "netease", () -> response(id,result.toString(),null)); }
@@ -257,7 +272,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public String getQueue(){String live=PlaybackService.publishedQueue();return live!=null?live:"{\"version\":-1,\"queue\":[]}";}
         @JavascriptInterface public String getBattery(){return batteryState;}
-        @JavascriptInterface public String getSettings(){try{SharedPreferences values=getSharedPreferences("mobile_settings",MODE_PRIVATE);return new JSONObject().put("sourcePreference",values.getString("sourcePreference","auto")).put("theme",values.getString("theme","system")).put("uiStyle",values.getString("uiStyle","classic")).put("statusLyrics",values.getBoolean("statusLyrics",true)).put("lyricsTranslation",values.getBoolean("lyricsTranslation",true)).put("allowSimultaneousPlayback",values.getBoolean("allowSimultaneousPlayback",true)).toString();}catch(Exception ignored){return "{}";}}
+        @JavascriptInterface public String getSettings(){try{SharedPreferences values=getSharedPreferences("mobile_settings",MODE_PRIVATE);return new JSONObject().put("versionName",getPackageManager().getPackageInfo(getPackageName(),0).versionName).put("sourcePreference",values.getString("sourcePreference","auto")).put("theme",values.getString("theme","system")).put("uiStyle",values.getString("uiStyle","classic")).put("statusLyrics",values.getBoolean("statusLyrics",true)).put("lyricsTranslation",values.getBoolean("lyricsTranslation",true)).put("allowSimultaneousPlayback",values.getBoolean("allowSimultaneousPlayback",true)).toString();}catch(Exception ignored){return "{}";}}
         @JavascriptInterface public void settings(String json){try{JSONObject input=new JSONObject(json);SharedPreferences.Editor edit=getSharedPreferences("mobile_settings",MODE_PRIVATE).edit();String source=input.optString("sourcePreference"),theme=input.optString("theme"),uiStyle=input.optString("uiStyle");if(Arrays.asList("auto","netease","qq").contains(source))edit.putString("sourcePreference",source);if(Arrays.asList("system","light","dark").contains(theme))edit.putString("theme",theme);if(Arrays.asList("classic","material3","immersive","swiss").contains(uiStyle))edit.putString("uiStyle",uiStyle);if(input.has("statusLyrics"))edit.putBoolean("statusLyrics",input.optBoolean("statusLyrics",true));if(input.has("lyricsTranslation"))edit.putBoolean("lyricsTranslation",input.optBoolean("lyricsTranslation",true));if(input.has("allowSimultaneousPlayback"))edit.putBoolean("allowSimultaneousPlayback",input.optBoolean("allowSimultaneousPlayback",true));edit.apply();}catch(Exception ignored){}}
         @JavascriptInterface public void login(String provider){if(!"qq".equals(provider)&&!"netease".equals(provider))return;main.post(()->startActivity(new Intent(MainActivity.this,LoginActivity.class).putExtra("provider",provider)));}
         @JavascriptInterface public void haptic(){main.post(()->{if(web!=null)web.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);});}

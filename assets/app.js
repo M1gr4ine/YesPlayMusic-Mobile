@@ -811,6 +811,10 @@
       return;
     }
     const settings = parseNativeObject(window.Native.getSettings(), {});
+    if (settings.versionName) {
+      $('#app-version').textContent = `当前版本 ${settings.versionName}`;
+      $('#app-update').hidden = false;
+    }
     if (['auto', 'netease', 'qq'].includes(settings.sourcePreference)) state.settings.sourcePreference = settings.sourcePreference;
     if (['system', 'light', 'dark'].includes(settings.theme)) state.settings.theme = settings.theme;
     if (['classic', 'material3', 'immersive', 'swiss'].includes(settings.uiStyle)) state.settings.uiStyle = settings.uiStyle;
@@ -913,6 +917,22 @@
     } finally {
       button.disabled = false;
       button.textContent = '清除缓存';
+    }
+  }
+
+  async function checkUpdate() {
+    const button = $('#check-update');
+    if (button.disabled) return;
+    const status = $('#update-status');
+    button.disabled = true;
+    status.textContent = '正在检查更新…';
+    try {
+      const { version } = await request('checkUpdate', {});
+      status.textContent = version ? `发现新版本 ${version}` : '已是最新版本';
+    } catch (_) {
+      status.textContent = '检查失败，请稍后重试';
+    } finally {
+      button.disabled = false;
     }
   }
 
@@ -5058,6 +5078,7 @@
     $('#netease-sms-form').addEventListener('submit',submitNeteaseSmsLogin);
     $('#netease-logout').addEventListener('click',() => logoutProvider('netease','logout'));
     $('#clear-cache').addEventListener('click',clearCache);
+    $('#check-update').addEventListener('click',checkUpdate);
     $$('.source-option').forEach(button => button.addEventListener('click',() => saveSettings({sourcePreference:button.dataset.source})));
     $$('.theme-picker button[data-theme-choice]').forEach(button => button.addEventListener('click',() => saveSettings({theme:button.dataset.themeChoice})));
     $$('.ui-style-picker button[data-ui-choice]').forEach(button => button.addEventListener('click',() => saveSettings({uiStyle:button.dataset.uiChoice})));

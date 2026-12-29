@@ -5,6 +5,7 @@ public final class AllTests {
     private AllTests() {}
 
     public static void main(String[] args) throws Exception {
+        AppReleaseTest.run();
         ArtistAliasesTest.run();
         LrcLinesTest.run();
         MusicApiTest.run();
