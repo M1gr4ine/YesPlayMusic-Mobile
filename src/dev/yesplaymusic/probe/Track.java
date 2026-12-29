@@ -12,6 +12,7 @@ final class Track {
     static final int CURRENT_QQ_MATCH_VERSION = 2;
     final String id;
     final String title;
+    final String qqOriginalTitle;
     final String artist;
     final List<String> artistAliases;
     final List<ArtistAliases.Member> artistMembers;
@@ -27,12 +28,13 @@ final class Track {
     private final String artistRefsJson;
     final String url;
 
-    private Track(String id, String title, String artist, List<String> artistAliases,
+    private Track(String id, String title, String qqOriginalTitle, String artist, List<String> artistAliases,
                   List<ArtistAliases.Member> artistMembers, String album, String artwork,
                   long duration, String provider, String qqMid, String mediaMid, int qqMidVersion,
                   String albumId, List<String> artistIds, String artistRefsJson, String url) {
         this.id = id;
         this.title = title;
+        this.qqOriginalTitle = qqOriginalTitle;
         this.artist = artist;
         this.artistAliases = artistAliases;
         this.artistMembers = artistMembers;
@@ -110,6 +112,7 @@ final class Track {
         return new Track(
                 id,
                 title,
+                "qq".equals(provider) ? clean(value.optString("qqOriginalTitle", ""), 512) : "",
                 artist,
                 artistAliases,
                 members,
@@ -149,7 +152,7 @@ final class Track {
     }
 
     private Track copy(String mid, String fileMid, int version) {
-        return new Track(id, title, artist, artistAliases, artistMembers, album, artwork, duration,
+        return new Track(id, title, qqOriginalTitle, artist, artistAliases, artistMembers, album, artwork, duration,
                 provider, mid, fileMid, version, albumId, artistIds, artistRefsJson, url);
     }
 
@@ -158,6 +161,7 @@ final class Track {
         try {
             value.put("id", id);
             value.put("title", title);
+            if (!qqOriginalTitle.isEmpty()) value.put("qqOriginalTitle", qqOriginalTitle);
             value.put("artist", artist);
             JSONArray aliases = ArtistAliases.toJsonArray(artistAliases);
             if (aliases.length() > 0) value.put("artistAliases", aliases);

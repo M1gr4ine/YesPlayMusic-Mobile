@@ -575,6 +575,7 @@
       provider: idProvider || raw.provider || provider || 'netease'
     };
     if (members.length) result.artistMembers = members;
+    if (result.provider === 'qq' && raw.qqOriginalTitle) result.qqOriginalTitle = raw.qqOriginalTitle;
     const qqMid = raw.qqMid || raw.songmid || raw.mid || raw.qq_mid;
     if (qqMid) result.qqMid = String(qqMid);
     const qqMidVersion = Number(raw.qqMidVersion);
@@ -3070,6 +3071,7 @@
     const artist = String(track.artist || '');
     const args = {
       title,
+      qqOriginalTitle: track.qqOriginalTitle,
       artist: artist === '\u672a\u77e5\u827a\u672f\u5bb6' ? '' : artist,
       album: String(track.album || ''),
       artistAliases: Array.isArray(track.artistAliases) ? track.artistAliases : [],
@@ -3452,6 +3454,7 @@
     const artist = track.artist === '未知艺术家' ? '' : String(track.artist || '');
     const response = await request('matchTrack', {
       title: String(track.title || ''), artist, album: String(track.album || ''),
+      qqOriginalTitle: track.qqOriginalTitle,
       artistAliases: Array.isArray(track.artistAliases) ? track.artistAliases : [],
       artistMembers: track.artistMembers,
       duration: Math.max(0, Math.floor(Number(track.duration) || 0))

@@ -7,6 +7,23 @@ const { loadAppFunctions } = require('./support/app-harness');
 const app = loadAppFunctions(['artistNames', 'artistAliasNames', 'artistMembers', 'artistRefs', 'normalizeTrack'], { safeHttpsUrl: value => String(value || '') });
 const normalize = raw => JSON.parse(JSON.stringify(app.normalizeTrack(raw, 'netease')));
 
+test('QQ original titles survive the queue and reach both catalog lookups without replacing the display title', async () => {
+  const calls = [];
+  const bridge = loadAppFunctions(['favoriteTargetFor', 'trackRefsFor', 'favoriteProvider', 'apiRequestSucceeded'], {
+    request: async (method, args) => {
+      calls.push([method, args.title, args.qqOriginalTitle]);
+      return { code: 200, matched: false };
+    }
+  });
+  const track = normalize(normalize({ id: 'qq:Song', title: '花も騒めく (The flowers are also noisy)',
+    qqOriginalTitle: '花も騒めく', artist: 'ヨルシカ', album: '二人称', duration: 220000 }));
+  await bridge.favoriteTargetFor(track);
+  await bridge.trackRefsFor(track);
+  const expected = ['matchTrack', '花も騒めく (The flowers are also noisy)', '花も騒めく'];
+  assert.deepEqual(calls, [expected, expected]);
+  assert.equal(normalize({ ...track, id: '101' }).qqOriginalTitle, undefined);
+});
+
 test('collects provider artist aliases without changing the displayed artist', () => {
   const track = normalize({ id: 1372726248, name: '新宝島', dt: 305000,
     ar: [{ name: 'サカナクション', alias: ['Sakanaction'], alia: ['Sakanaction'], tns: ['鱼韵'] }] });

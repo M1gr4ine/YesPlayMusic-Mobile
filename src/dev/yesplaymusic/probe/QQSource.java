@@ -14,12 +14,15 @@ import java.util.Map;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.net.URI;
 import java.net.URISyntaxException;
 
 /** Ports the installed desktop player's QQ compatibility route; no external proxy. */
 public final class QQSource {
+    private static final int ORIGINAL_VERSION = 0;
+
     public static final class ResolveException extends Exception {
         public final String code;
         public final String detail;
@@ -214,7 +217,11 @@ public final class QQSource {
         JSONObject param=new JSONObject().put("num_per_page",Math.min(50,Math.max(1,limit))).put("page_num",Math.max(1,page)).put("query",query).put("search_type",0);
         JSONObject data = searchWithRetry(() ->
                 request("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", param, cookie));
-        JSONObject body=data.optJSONObject("body"), songs=body==null?null:body.optJSONObject("song");JSONArray list=songs==null?null:songs.optJSONArray("list");return filterSearchResults(list);
+        JSONObject body = data.optJSONObject("body");
+        JSONObject songs = body == null ? null : body.optJSONObject("song");
+        JSONArray list = songs == null ? null : songs.optJSONArray("list");
+        if (list == null) throw new ResolveException("stream_unavailable", "invalid_response");
+        return list;
     }
     public JSONObject execute(String method,JSONObject args) throws Exception {
         if("qqStatus".equals(method)){
@@ -227,7 +234,7 @@ public final class QQSource {
         if("qqLogout".equals(method)){synchronized(this){sessions.clear("qq");sessionGeneration++;refreshRetryAt=0;observedAuthState="unverified";}return new JSONObject().put("code",200);}
         if("qqSearch".equals(method)){
             String query=args.optString("query",args.optString("keywords","")).trim();if(query.isEmpty())return new JSONObject().put("code",200).put("result",new JSONObject().put("songs",new JSONArray()).put("songCount",0));
-            JSONArray raw=searchRaw(query,args.optInt("page",1),args.optInt("limit",30),freshCookie()), songs=new JSONArray();
+            JSONArray raw=filterSearchResults(searchRaw(query,args.optInt("page",1),args.optInt("limit",30),freshCookie())), songs=new JSONArray();
             for(int i=0;i<raw.length();i++)songs.put(toTrack(raw.getJSONObject(i)));
             return new JSONObject().put("code",200).put("result",new JSONObject().put("songs",songs).put("songCount",songs.length()));
         }
@@ -442,6 +449,11 @@ public final class QQSource {
                 .put("album", album == null ? "" : album.optString("name", ""))
                 .put("artwork", albumMid.isEmpty() ? "" : "https://y.gtimg.cn/music/photo_new/T002R800x800M000" + albumMid + ".jpg")
                 .put("duration", song.optLong("interval", 0) * 1000L);
+        // QQ also shares name with live editions. Only the original can provide a translation hint.
+        String name = song.optString("name", "").trim();
+        if (song.optInt("version", -1) == ORIGINAL_VERSION && !name.isEmpty() && !name.equals(track.getString("title"))) {
+            track.put("qqOriginalTitle", name);
+        }
         if (artistMembers.length() > 0) track.put("artistMembers", artistMembers);
         return track;
     }
@@ -469,16 +481,34 @@ public final class QQSource {
 
     private static final int MAX_SEARCH_CANDIDATES = 5;
 
-    private static List<Track> playableHits(JSONArray songs) throws Exception {
-        if (songs == null) return Collections.emptyList();
-        List<Track> hits = new ArrayList<>();
-        for (int i = 0; i < songs.length() && hits.size() < MAX_SEARCH_CANDIDATES; i++) {
+    private static List<Track> playableHits(QQMatch.Song wanted, JSONArray songs) throws Exception {
+        Map<String, Track> hits = new LinkedHashMap<>();
+        Set<String> lead = QQMatch.leadArtistTokens(wanted);
+        int playable = 0;
+        for (int i = 0; i < songs.length() && playable < MAX_SEARCH_CANDIDATES; i++) {
             JSONObject item = songs.optJSONObject(i);
-            if (songMid(item).isEmpty() || fileMid(item).isEmpty()) continue;
-            Track song = Track.fromJson(toTrack(item));
-            if (song != null) hits.add(song);
+            if (item == null) continue;
+            String mid = songMid(item);
+            if (!mid.isEmpty() && !fileMid(item).isEmpty()) {
+                playable++;
+                hits.put(mid, Track.fromJson(toTrack(item)));
+            }
+            // QQ folds releases into grp even when the parent has no file. They do not
+            // consume the top-level search window and must supply their own identities.
+            if (wanted.duration <= 0 || lead.isEmpty()) continue;
+            JSONArray group = item.optJSONArray("grp");
+            for (int j = 0; group != null && j < group.length(); j++) {
+                JSONObject child = group.optJSONObject(j);
+                String childMid = songMid(child);
+                if (childMid.isEmpty() || fileMid(child).isEmpty() || hits.containsKey(childMid)) continue;
+                if (child.optInt("version", -1) != ORIGINAL_VERSION) continue;
+                Track track = Track.fromJson(toTrack(child));
+                if (track.duration > 0 && !Collections.disjoint(lead, QQMatch.leadArtistTokens(QQMatch.Song.of(track)))) {
+                    hits.put(childMid, track);
+                }
+            }
         }
-        return hits;
+        return new ArrayList<>(hits.values());
     }
 
     private static List<Candidate> searchCandidates(Track target, Lookup api) throws Exception {
@@ -500,7 +530,7 @@ public final class QQSource {
         checkCancelled();
         JSONArray results = api.search(query);
         checkCancelled();
-        return QQMatch.select(wanted, playableHits(results), QQMatch.Song::of, false);
+        return QQMatch.select(wanted, playableHits(wanted, results), QQMatch.Song::of, false);
     }
 
     private static void checkCancelled() throws InterruptedException {

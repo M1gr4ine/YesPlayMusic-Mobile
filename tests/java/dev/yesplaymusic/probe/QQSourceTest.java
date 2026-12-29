@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import static dev.yesplaymusic.probe.Check.that;
 
+/** Exercises QQ lookup through the catalog and playback boundaries with synthetic grants. */
 final class QQSourceTest {
     private QQSourceTest() {}
 
@@ -27,6 +28,7 @@ final class QQSourceTest {
         providerCodes();
         filterResults();
         matching();
+        translatedRecordings();
         cachedAndNative();
         vkeyAndHosts();
         denialsAndCancellation();
@@ -276,6 +278,93 @@ final class QQSourceTest {
         that("002lAtXr0JYgEn".equals(QQSource.lookupAttempts(rusty, rustyApi, "0").get(0).getString("qqMid"))
                         && rustyApi.requests.size() == 1,
                 "A Rusty Dream (from ...) resolves to bare QQ title in one vkey request");
+    }
+
+    private static void translatedRecordings() throws Exception {
+        // QQ displays the translation on the single and folds other releases into grp.
+        String band = "ずっと真夜中でいいのに。";
+        String[] singers = {band, "Mori Calliope"};
+        Track kira = Track.fromJson(new JSONObject().put("id", "101")
+                .put("title", "綺羅キラー (feat. Mori Calliope)").put("artist", band + " / 森カリオペ")
+                .put("album", "綺羅キラー").put("duration", 253400));
+        JSONObject original = song("single", "audio", "綺羅キラー (Kira Killer)", singers, "綺羅キラー", 253)
+                .put("name", "綺羅キラー").put("version", 0);
+        Fake api = new Fake();
+        api.results.put("綺羅キラー (feat. Mori Calliope) - " + band + " / 森カリオペ", new JSONArray()
+                .put(song("live", "concert", "綺羅キラー (LIVE)", band, "綺羅キラー", 253).put("name", "綺羅キラー"))
+                .put(original));
+        JSONObject selected = QQSource.lookupAttempts(kira, api, "0").get(0);
+        that("single".equals(selected.getString("qqMid")) && "audio".equals(selected.getString("mediaMid"))
+                        && api.queries.size() == 1 && api.requests.size() == 1,
+                "featured credit and Latin subtitle identify the single without trying the concert");
+
+        Track flowers = Track.fromJson(new JSONObject().put("id", "102").put("title", "花も騒めく")
+                .put("artist", "ヨルシカ").put("album", "二人称").put("duration", 220900));
+        JSONObject album = song("album", "master", "花も騒めく (The flowers are also noisy)", "ヨルシカ", "二人称", 220)
+                .put("name", "花も騒めく").put("version", 0);
+        Fake first = new Fake();
+        first.results.put("花も騒めく - ヨルシカ", new JSONArray().put(album));
+        that("album".equals(QQSource.lookupAttempts(flowers, first, "0").get(0).getString("qqMid")),
+                "English translation does not hide the original Japanese album track");
+        Track chinese = Track.fromJson(new JSONObject().put("id", "103").put("title", "星空")
+                .put("artist", "乐队").put("artistAliases", new JSONArray().put("Band")).put("duration", 200000));
+        Fake bilingual = new Fake();
+        bilingual.results.put("星空 - 乐队", new JSONArray().put(song("stars", "f", "星空（Starry Sky｜Explicit）",
+                "Band", "Album", 200).put("name", "星空").put("version", 0)));
+        that("stars".equals(QQSource.lookupAttempts(chinese, bilingual, "0").get(0).getString("qqMid")),
+                "full-width translated titles also match through an official artist alias");
+        Fake saved = new Fake();
+        saved.details.put("album", album);
+        Track restored = Track.fromJson(flowers.toJson(false).put("qqMid", "album"));
+        that("legacy_reverified".equals(QQSource.lookupAttempts(restored, saved, "0").get(0).getString("matchReason"))
+                        && saved.queries.isEmpty(), "old queue rechecks the translated title before using its MID");
+
+        for (String tag : new String[]{"Live", "Kira Killer|Remix", "ライブ", "オルゴール", "with Strings",
+                "Short ver.", "Part II", "Solo", "伴奏", "日本語版", "钢琴版", "再録", "第2章"}) {
+            Fake alternate = new Fake();
+            alternate.results.put("花も騒めく - ヨルシカ", new JSONArray().put(new JSONObject(album.toString())
+                    .put("title", "花も騒めく (" + tag + ")")));
+            expectError(flowers, alternate, "0", "match_not_found", null);
+            that(alternate.requests.isEmpty(), "a shared catalog name does not erase " + tag);
+        }
+        Fake conflicts = new Fake();
+        conflicts.results.put("花も騒めく - ヨルシカ", new JSONArray()
+                .put(new JSONObject(album.toString()).put("mid", "other").put("name", "別の歌"))
+                .put(new JSONObject(album.toString()).put("mid", "concert").put("version", 3))
+                .put(new JSONObject(album.toString()).put("mid", "unknown").put("interval", 0))
+                .put(new JSONObject(album.toString()).put("mid", "wrongArtist")
+                        .put("singer", new JSONArray().put(new JSONObject().put("name", "Other")))));
+        expectError(flowers, conflicts, "0", "match_not_found", null);
+        that(conflicts.requests.isEmpty(), "catalog, version, duration and lead artist must corroborate the translation");
+
+        Fake exact = new Fake();
+        exact.results.put("花も騒めく - ヨルシカ", new JSONArray().put(album)
+                .put(song("exact", "exactFile", "花も騒めく", "ヨルシカ", "二人称", 220)));
+        that("exact".equals(QQSource.lookupAttempts(flowers, exact, "0").get(0).getString("qqMid")),
+                "a direct title match wins over an inferred translation on the same album");
+
+        Fake grouped = new Fake();
+        grouped.results.put("花も騒めく - ヨルシカ", new JSONArray().put(album.put("grp", new JSONArray()
+                .put(song("album", "master", "花も騒めく", "ヨルシカ", "二人称", 220).put("version", 0))
+                .put(song("cover", "other", "花も騒めく", "Other", "Mix", 220).put("version", 0))
+                .put(song("live", "stage", "花も騒めく", "ヨルシカ", "二人称", 220).put("version", 3))
+                .put(song("preview", "short", "花も騒めく", "ヨルシカ", "Mix", 30).put("version", 0))
+                .put(song("mix", "mixFile", "花も騒めく", "ヨルシカ", "Mix", 220).put("version", 0)))));
+        grouped.noPurl.add("album");
+        that("mix".equals(QQSource.lookupAttempts(flowers, grouped, "0").get(0).getString("qqMid"))
+                        && grouped.requests.size() == 2
+                        && "album".equals(grouped.requests.get(0).getJSONArray("songmid").getString(0)),
+                "original album first, then an independently verified unique release from the group");
+
+        Fake fallback = new Fake();
+        fallback.results.put("綺羅キラー - " + band, new JSONArray().put(song("missing", "", "綺羅キラー",
+                band, "綺羅キラー", 253).put("grp", new JSONArray()
+                .put(song("albumCut", "audio2", "綺羅キラー", singers, "沈香学", 253).put("version", 0)))));
+        that("albumCut".equals(QQSource.lookupAttempts(kira, fallback, "0").get(0).getString("qqMid"))
+                        && fallback.queries.size() == 2, "cleaned lead-artist search keeps playable children of a missing file");
+        Track noDuration = Track.fromJson(kira.toJson(false).put("duration", 0));
+        expectError(noDuration, fallback, "0", "match_not_found", null);
+        that(fallback.requests.size() == 1, "unknown duration cannot grant a grouped release");
     }
 
     private static void cachedAndNative() throws Exception {

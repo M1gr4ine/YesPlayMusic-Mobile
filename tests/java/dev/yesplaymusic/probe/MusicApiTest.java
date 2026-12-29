@@ -10,6 +10,7 @@ import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+/** NetEase response handling and catalog identity checks for account operations. */
 final class MusicApiTest {
     private MusicApiTest() {}
 
@@ -19,6 +20,7 @@ final class MusicApiTest {
         testExtractPlayableItemClassifiesCodesAndTrials();
         testApplySetCookiesRotationAndDeletion();
         testReverseCatalogMatch();
+        testTranslatedCatalogMatch();
         testStreamHosts();
     }
 
@@ -163,6 +165,35 @@ final class MusicApiTest {
                 query -> new JSONArray().put(pianoTrack).put(originalTrack));
         that(reverseAlbum.getBoolean("matched") && "67467".equals(reverseAlbum.getString("id")),
                 "reverse match prefers same-album NetEase original over earlier compilation");
+    }
+
+    private static void testTranslatedCatalogMatch() throws Exception {
+        String band = "ずっと真夜中でいいのに。";
+        JSONObject qq = new JSONObject().put("title", "綺羅キラー (Kira Killer)")
+                .put("qqOriginalTitle", "綺羅キラー")
+                .put("artist", band + " / Mori Calliope").put("album", "綺羅キラー").put("duration", 253000);
+        JSONObject song = new JSONObject().put("id", 101).put("name", "綺羅キラー (feat. Mori Calliope)")
+                .put("ar", new JSONArray().put(new JSONObject().put("name", band))
+                        .put(new JSONObject().put("name", "森カリオペ")))
+                .put("al", new JSONObject().put("name", "綺羅キラー")).put("dt", 253400);
+        JSONObject wrongLead = new JSONObject(song.toString()).put("id", 102).put("ar", new JSONArray()
+                .put(new JSONObject().put("name", "Other")).put(new JSONObject().put("name", "Mori Calliope")));
+        that(!MusicApi.matchTrack(qq, q -> new JSONArray().put(wrongLead)).getBoolean("matched"),
+                "a shared guest alone cannot validate a translated title for favorites");
+        JSONObject noEvidence = new JSONObject(qq.toString());
+        noEvidence.remove("qqOriginalTitle");
+        that(!MusicApi.matchTrack(noEvidence, q -> new JSONArray().put(song)).getBoolean("matched"),
+                "an unverified subtitle alone cannot authorize a favorite mapping");
+        JSONObject differentAlbum = new JSONObject(qq.toString()).put("album", "綺羅キラー (豪华专辑)");
+        that(!MusicApi.matchTrack(differentAlbum, q -> new JSONArray().put(song)).getBoolean("matched"),
+                "reverse translated-title match requires the same album");
+        Track queued = Track.fromJson(qq.put("id", "qq:single")).withVerifiedQqMid("single", "audio");
+        String stored = RecentPlaybackStore.fromTrack(queued, 100L).toJsonString();
+        JSONObject recent = RecentPlaybackStore.decode("[" + stored + "]").get(0).toJson();
+        JSONObject result = MusicApi.matchTrack(recent, q -> ("綺羅キラー - " + band).equals(q)
+                ? new JSONArray().put(wrongLead).put(song) : new JSONArray());
+        that(result.getBoolean("matched") && "101".equals(result.getString("id")),
+                "reverse lookup removes the translation from the query and validates the lead artist");
     }
 
     private static void testStreamHosts() {

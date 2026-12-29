@@ -1221,6 +1221,7 @@ public final class MusicApi {
         if (track == null) return new JSONObject().put("code", 200).put("matched", false);
         JSONObject args = new JSONObject()
                 .put("title", track.title)
+                .put("qqOriginalTitle", track.qqOriginalTitle)
                 .put("artist", track.artist)
                 .put("album", track.album)
                 .put("artistAliases", ArtistAliases.toJsonArray(track.artistAliases))
@@ -1255,7 +1256,7 @@ public final class MusicApi {
                 args.optString("album", "").trim(),
                 ArtistAliases.fromAliasArray(args.optJSONArray("artistAliases"), artist),
                 ArtistAliases.membersFromJson(args.optJSONArray("artistMembers")),
-                duration);
+                duration, args.optString("qqOriginalTitle", ""));
 
         String primary = QQMatch.keyword(title, artist);
         List<JSONObject> chosen = selectNeteaseSongs(target, search, primary);

@@ -13,6 +13,7 @@ import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+/** Cross-catalog recording selection shared by playback and NetEase library actions. */
 public final class QQMatch {
     private QQMatch() {}
 
@@ -50,10 +51,18 @@ public final class QQMatch {
     private static final Set<String> LANGUAGE_TAGS = Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(
             "cantonese", "mandarin", "japanese", "korean", "english", "白话", "闽南语", "台语")));
     private static final Pattern CJK = Pattern.compile("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}]");
+    private static final Pattern LATIN_SUBTITLE = Pattern.compile("[\\p{IsLatin}][\\p{IsLatin}\\p{M}\\p{P} ]*");
+    private static final Pattern EDITION = Pattern.compile(
+            "\\d|(?<![a-z0-9])(?:pt|part|vol|chapter|disc|ver|version|edition|reprise|intro|outro|"
+                    + "short|extended|tv|radio|size|piano|strings|orchestral|arrange|inst|vocal|concert|tour|session|"
+                    + "solo|duet|take|recording|deluxe|bonus|rework|dub|remake|"
+                    + "ii|iii|iv)(?![a-z0-9])|^[上下中前后]$|第.+[部章话]|巡演|公演|再录|"
+                    + "ライブ|カバー|カラオケ|オルゴール|弾き語り|インスト|ピアノ|钢琴|纯音|演奏|伴唱");
 
     /** Minimal recording metadata used by cross-source selection. */
     static final class Song {
         final String title;
+        final String qqOriginalTitle;
         final String artist;
         final String album;
         final List<String> artistAliases;
@@ -62,7 +71,13 @@ public final class QQMatch {
 
         Song(String title, String artist, String album, List<String> artistAliases,
              List<ArtistAliases.Member> artistMembers, long duration) {
+            this(title, artist, album, artistAliases, artistMembers, duration, "");
+        }
+
+        Song(String title, String artist, String album, List<String> artistAliases,
+             List<ArtistAliases.Member> artistMembers, long duration, String qqOriginalTitle) {
             this.title = title;
+            this.qqOriginalTitle = qqOriginalTitle;
             this.artist = artist;
             this.album = album == null ? "" : album;
             this.artistAliases = artistAliases;
@@ -72,7 +87,7 @@ public final class QQMatch {
 
         static Song of(Track track) {
             return new Song(track.title, track.artist, track.album,
-                    track.artistAliases, track.artistMembers, track.duration);
+                    track.artistAliases, track.artistMembers, track.duration, track.qqOriginalTitle);
         }
     }
 
@@ -115,9 +130,15 @@ public final class QQMatch {
         Matcher brackets = BRACKET.matcher(raw);
         StringBuffer result = new StringBuffer();
         while (brackets.find()) {
-            String annotation = fold(brackets.group(1)).trim();
-            brackets.appendReplacement(result,
-                    isBenignAnnotation(annotation) ? "" : Matcher.quoteReplacement(brackets.group()));
+            String head = raw.substring(0, brackets.start());
+            List<String> kept = new ArrayList<>();
+            for (String part : brackets.group(1).split("[|｜]")) {
+                String segment = fold(part).trim();
+                if (ignorableSegment(segment, head, false, true)) continue;
+                kept.add(part.trim());
+            }
+            String replacement = kept.isEmpty() ? "" : "(" + String.join("|", kept) + ")";
+            brackets.appendReplacement(result, Matcher.quoteReplacement(replacement));
         }
         brackets.appendTail(result);
         String cleaned = WHITESPACE.matcher(result.toString()).replaceAll(" ").trim();
@@ -166,7 +187,7 @@ public final class QQMatch {
             List<String> kept = new ArrayList<>();
             for (String segment : brackets.group(1).split("\\|")) {
                 String trimmed = segment.trim();
-                if (!trimmed.isEmpty() && !ignorableSegment(trimmed, result, stripLanguage)) kept.add(trimmed);
+                if (!trimmed.isEmpty() && !ignorableSegment(trimmed, result, stripLanguage, false)) kept.add(trimmed);
             }
             if (!kept.isEmpty()) result.append('(').append(String.join("|", kept)).append(')');
         }
@@ -175,12 +196,18 @@ public final class QQMatch {
     }
 
     /** Edition markers, attributions, CJK translations and a repeat of the title's own ending carry no recording identity. */
-    private static boolean ignorableSegment(String segment, CharSequence titleSoFar, boolean stripLanguage) {
+    private static boolean ignorableSegment(String segment, CharSequence titleSoFar, boolean stripLanguage,
+                                            boolean stripLatinSubtitle) {
         if (BENIGN.matcher(segment).matches()) return true;
         if (stripLanguage && LANGUAGE_SEGMENT.matcher(segment).matches()) return true;
         if (!versionTags(segment).isEmpty()) return false;
-        if (ATTRIBUTION.matcher(segment).lookingAt()) return true;
-        if (CJK.matcher(segment).find() && !segment.endsWith("版")) return true;
+        if (ATTRIBUTION.matcher(segment).lookingAt()) {
+            return !segment.startsWith("with ") || !EDITION.matcher(segment).find();
+        }
+        if (!segment.endsWith("版") && !EDITION.matcher(segment).find()) {
+            if (CJK.matcher(segment).find()) return true;
+            if (stripLatinSubtitle && CJK.matcher(titleSoFar).find() && LATIN_SUBTITLE.matcher(segment).matches()) return true;
+        }
         String head = normalize(titleSoFar.toString()), tail = normalize(segment);
         return !tail.isEmpty() && head.length() > tail.length() && head.endsWith(tail);
     }
@@ -219,7 +246,7 @@ public final class QQMatch {
         return names.isEmpty() ? name : name + " - " + names;
     }
 
-    /** Single fallback search keyword: strips benign title annotations and keeps only the first artist. */
+    /** Keep the original spelling and version markers when searching by lead artist. */
     static String fallbackKeyword(String title, String artist) {
         String cleanedTitle = cleanSearchTitle(title);
         String rawArtist = artist.trim();
@@ -246,7 +273,8 @@ public final class QQMatch {
 
     /**
      * Selects matching recordings in provider order:
-     * 1. Requires sameRecordingTitle, or an asymmetric language-only annotation when sameAlbum holds.
+     * 1. Match the displayed title first. A one-sided language tag requires the same album.
+     *    A QQ original title additionally requires a close duration and a matching lead artist.
      * 2. Duration tiers: within 5s; then same-master drift (both at least 60s, gap at most 15s and 10%);
      *    then unknown duration. A known duration outside these is never chosen, so previews stay out.
      * 3. Within each tier, ranks by sameAlbum > exactTitle > artistOverlap > original provider order.
@@ -264,7 +292,18 @@ public final class QQMatch {
             if (tier < 0) continue;
             boolean albumMatch = sameAlbum(target.album, candidate.album);
             boolean exactTitle = sameRecordingTitle(target.title, candidate.title);
-            if (!exactTitle && !(albumMatch && sameTitleExceptLanguage(target.title, candidate.title))) continue;
+            if (!exactTitle && !(albumMatch && sameTitleExceptLanguage(target.title, candidate.title))) {
+                // QQ can append an English translation or romanization to an East Asian title.
+                // A shared guest or an unknown duration cannot establish that it is the same recording.
+                if (tier != 0 || target.duration <= 0) continue;
+                if (requireArtistOverlap && (!albumMatch || !normalize(target.album).equals(normalize(candidate.album)))) continue;
+                Song qq = requireArtistOverlap ? target : candidate;
+                Song netease = requireArtistOverlap ? candidate : target;
+                String original = qq.qqOriginalTitle;
+                if (original.isEmpty() || !qq.title.startsWith(original) || !original.equals(cleanSearchTitle(qq.title))
+                        || !sameRecordingTitle(original, netease.title)
+                        || Collections.disjoint(leadArtistTokens(target), leadArtistTokens(candidate))) continue;
+            }
             boolean artistMatch = !targetArtists.isEmpty()
                     && !Collections.disjoint(targetArtists, artistTokens(candidate));
             if (requireArtistOverlap && !artistMatch) continue;
@@ -297,6 +336,22 @@ public final class QQMatch {
     static void addCreditTokens(Set<String> tokens, String credit) {
         if (credit.isEmpty()) return;
         for (String part : ARTIST_SPLIT.split(credit)) addAtomTokens(tokens, part);
+    }
+
+    static Set<String> leadArtistTokens(Song song) {
+        Set<String> tokens = new LinkedHashSet<>();
+        String[] credits = ARTIST_SPLIT.split(song.artist, 2);
+        addAtomTokens(tokens, credits[0]);
+        if (credits.length == 1 && song.artistMembers.size() <= 1) {
+            for (String alias : song.artistAliases) addAtomTokens(tokens, alias);
+        }
+        if (!song.artistMembers.isEmpty()) {
+            ArtistAliases.Member lead = song.artistMembers.get(0);
+            if (lead.name.equals(credits[0].trim())) {
+                for (String alias : lead.aliases) addAtomTokens(tokens, alias);
+            }
+        }
+        return tokens;
     }
 
     private static Set<String> artistTokens(Song song) {
