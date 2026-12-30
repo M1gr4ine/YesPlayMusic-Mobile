@@ -1282,6 +1282,22 @@ public final class MusicApi {
     }
 
     static JSONObject neteaseDetail(String id, JSONObject response) throws Exception {
+        checkDetailResponse(response, "读取网易云歌曲详情失败");
+        JSONArray songs = response.getJSONArray("songs");
+        for (int i = 0; i < songs.length(); i++) {
+            JSONObject song = songs.getJSONObject(i);
+            if (id.equals(song.optString("id"))) return song;
+        }
+        return null;
+    }
+
+    JSONObject neteaseArtist(String id) throws Exception {
+        JSONObject response = requestGet(MUSIC_HOST + "/api/artist/" + requireId(id));
+        checkDetailResponse(response, "读取网易云歌手详情失败");
+        return response.getJSONObject("artist");
+    }
+
+    private static void checkDetailResponse(JSONObject response, String message) throws Exception {
         int code = response.getInt("code");
         if (code == 301 || code == 401) {
             throw new ResolveException("netease_auth_expired", "网易云登录已失效，请重新登录", "detail=" + code);
@@ -1289,13 +1305,7 @@ public final class MusicApi {
         if (code == -462 || code == 400 || code == 405 || code == 429) {
             throw new ResolveException("netease_rate_limited", "网易云请求受限，请稍后重试", "detail=" + code);
         }
-        if (code != 200) throw apiError("读取网易云歌曲详情失败", response);
-        JSONArray songs = response.getJSONArray("songs");
-        for (int i = 0; i < songs.length(); i++) {
-            JSONObject song = songs.getJSONObject(i);
-            if (id.equals(song.optString("id"))) return song;
-        }
-        return null;
+        if (code != 200) throw apiError(message, response);
     }
 
     /** Finds the NetEase version of a QQ catalog song so it can be added to a NetEase playlist. */

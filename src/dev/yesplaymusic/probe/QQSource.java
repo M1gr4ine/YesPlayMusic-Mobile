@@ -479,8 +479,11 @@ public final class QQSource {
     /** The provider reads used by playback. Tests supply recorded catalogue and vkey shapes. */
     interface Lookup {
         JSONArray search(String query) throws Exception;
+        JSONArray albums(String name) throws Exception;
+        JSONArray albumTracks(String mid) throws Exception;
         JSONObject detail(String mid) throws Exception;
         JSONObject neteaseDetail(String id) throws Exception;
+        JSONObject neteaseArtist(String id) throws Exception;
         JSONObject vkey(JSONObject params) throws Exception;
         void invalidMatch(String mid);
     }
@@ -563,18 +566,78 @@ public final class QQSource {
                                 Track qq, JSONObject qqDetail) throws Exception {
         if (netDetail == null || !netId.equals(netDetail.optString("id"))
                 || !qq.effectiveQqMid().equals(songMid(qqDetail)) || !versionMatches(net, qqDetail)) return null;
-        JSONObject album = netDetail.optJSONObject("album");
-        JSONObject qqAlbum = qqDetail.optJSONObject("album");
-        int number = netDetail.optInt("no");
-        if (album == null || qqAlbum == null || number <= 0 || number != qqDetail.optInt("index_album")) return null;
-        long published = album.optLong("publishTime");
-        if (published <= 0 || !Instant.ofEpochMilli(published).atZone(ZoneId.of("Asia/Shanghai")).toLocalDate()
-                .toString().equals(qqAlbum.optString("time_public"))) return null;
+        if (!sameReleasePosition(netDetail, qqDetail)) return null;
         Track detail = Track.fromJson(toTrack(qqDetail));
         QQMatch.Song left = MusicApi.neteaseSong(netDetail, "artists", "album", "duration");
         QQMatch.Song right = QQMatch.Song.of(detail);
         return net.matchesDetail(left) && QQMatch.Song.of(qq).matchesDetail(right)
                 && left.sameLead(right) && !left.conflictsWith(right) ? detail : null;
+    }
+
+    private static boolean sameReleasePosition(JSONObject net, JSONObject qq) {
+        JSONObject album = net.optJSONObject("album");
+        JSONObject qqAlbum = qq.optJSONObject("album");
+        int number = net.optInt("no");
+        if (album == null || qqAlbum == null || number <= 0 || number != qq.optInt("index_album")) return false;
+        long published = album.optLong("publishTime");
+        return published > 0 && Instant.ofEpochMilli(published).atZone(ZoneId.of("Asia/Shanghai")).toLocalDate()
+                .toString().equals(qqAlbum.optString("time_public"));
+    }
+
+    // Song search can surface only singles and compilations. An album suggestion is a lookup key,
+    // never a recording match. Require one independently identified track on the original release.
+    private static Candidate albumCandidate(Track track, Lookup api, Set<String> rejected) throws Exception {
+        QQMatch.Song wanted = QQMatch.Song.of(track);
+        if (wanted.release.isEmpty() || wanted.lead.isEmpty() || wanted.duration <= 0 || wanted.name.isEmpty()
+                || wanted.editionAlbum || wanted.coverAlbum || !wanted.tags.isEmpty() || wanted.hasNamedVersion()) return null;
+        checkCancelled();
+        JSONArray albums = api.albums(wanted.album);
+        String albumMid = "";
+        for (int i = 0; i < albums.length(); i++) {
+            JSONObject album = albums.getJSONObject(i);
+            String mid = validMid(album.opt("mid"));
+            if (mid.isEmpty() || !QQMatch.sameRecordingTitle(wanted.album, album.optString("name"))) continue;
+            if (!albumMid.isEmpty() && !albumMid.equals(mid)) return null;
+            albumMid = mid;
+        }
+        if (albumMid.isEmpty()) return null;
+        checkCancelled();
+        JSONObject net = api.neteaseDetail(track.id);
+        if (net == null || !track.id.equals(net.optString("id"))) return null;
+        QQMatch.Song source = MusicApi.neteaseSong(net, "artists", "album", "duration");
+        if (!wanted.matchesDetail(source)) return null;
+
+        checkCancelled();
+        JSONArray rows = api.albumTracks(albumMid);
+        Track selected = null;
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.getJSONObject(i).getJSONObject("songInfo");
+            String mid = songMid(row);
+            if (!originalRecording(row) || mid.isEmpty() || rejected.contains(mid) || fileMid(row).isEmpty()
+                    || !sameReleasePosition(net, row) || !albumMid.equals(row.getJSONObject("album").optString("mid"))) continue;
+            Track candidate = Track.fromJson(toTrack(row));
+            QQMatch.Song hit = QQMatch.Song.of(candidate);
+            if (!source.sameAlbumTrack(hit) || wanted.conflictsWith(hit)) continue;
+            if (selected != null) return null;
+            selected = candidate;
+        }
+        if (selected == null || !confirmedLead(wanted, source, net, QQMatch.Song.of(selected), api)) return null;
+        return new Candidate(selected, "album_track");
+    }
+
+    // NetEase song details may omit the alias that is present on the lead's own profile.
+    private static boolean confirmedLead(QQMatch.Song wanted, QQMatch.Song source, JSONObject net,
+                                         QQMatch.Song hit, Lookup api) throws Exception {
+        if (wanted.sameLead(hit) || source.sameLead(hit)) return true;
+        JSONObject lead = net.getJSONArray("artists").getJSONObject(0);
+        String id = lead.optString("id");
+        if (!NetEaseAuthState.hasPositiveUserId(id)) return false;
+        checkCancelled();
+        JSONObject artist = api.neteaseArtist(id);
+        if (!id.equals(artist.optString("id")) || !lead.getString("name").equals(artist.optString("name"))) return false;
+        Set<String> aliases = new LinkedHashSet<>();
+        for (String alias : ArtistAliases.fromArtists(new JSONArray().put(artist))) QQMatch.addCreditTokens(aliases, alias);
+        return !Collections.disjoint(aliases, hit.lead);
     }
 
     private static List<Candidate> searchCandidates(Track track, Lookup api, Set<String> rejected,
@@ -810,11 +873,21 @@ public final class QQSource {
         if (mid.equals(songMid(detail)) && versionMatches(wanted, detail)) {
             if (fileMid(detail).isEmpty()) return null;
             Track candidate = Track.fromJson(toTrack(detail));
-            QQMatch.Selection<Track> choice = QQMatch.rank(wanted, Collections.singletonList(candidate), QQMatch.Song::of, false);
+            QQMatch.Song hit = QQMatch.Song.of(candidate);
+            QQMatch.Selection<Track> choice = QQMatch.rank(wanted, Collections.singletonList(candidate), t -> hit, false);
             if (choice.releaseToCheck() != null) {
                 if (!track.hasVerifiedQqMid()) return null;
                 if (confirmRelease(track.id, wanted, api.neteaseDetail(track.id), candidate, detail) != null) {
                     return new Candidate(candidate, "verified_cache");
+                }
+            } else if (!choice.matches.isEmpty() && track.hasVerifiedQqMid() && !wanted.sameLead(hit)) {
+                // A cached MID does not retain the lead alias used during album lookup.
+                JSONObject net = api.neteaseDetail(track.id);
+                if (net != null && sameReleasePosition(net, detail)) {
+                    QQMatch.Song source = MusicApi.neteaseSong(net, "artists", "album", "duration");
+                    if (wanted.matchesDetail(source) && source.sameAlbumTrack(hit) && confirmedLead(wanted, source, net, hit, api)) {
+                        return new Candidate(candidate, "verified_cache");
+                    }
                 }
             } else if (!choice.matches.isEmpty()) {
                 return new Candidate(candidate, track.hasVerifiedQqMid() ? "verified_cache" : "legacy_reverified");
@@ -848,17 +921,27 @@ public final class QQSource {
         try {
             matches = searchCandidates(track, api, rejected, previous == null && rejected.isEmpty());
         } catch (ResolveException searchFailure) {
-            throw prefer(failure, searchFailure);
+            if (!shouldRetrySearch(searchFailure)) throw prefer(failure, searchFailure);
+            failure = prefer(failure, searchFailure);
+            matches = Collections.emptyList();
         }
         int tried = 0;
         for (Candidate match : matches) {
             if (previous != null && previous.mid.equals(match.mid) && previous.mediaMid.equals(match.mediaMid)) continue;
-            if (tried++ >= MAX_PLAYBACK_CANDIDATES) break;
+            if (tried >= MAX_PLAYBACK_CANDIDATES) break;
+            tried++;
             try {
                 return streams(match, uin, guid, api);
             } catch (ResolveException denied) {
                 failure = prefer(failure, denied);
+                rejected.add(match.mid);
             }
+        }
+        if (tried < MAX_PLAYBACK_CANDIDATES && (failure == null || "qq_rights_unavailable".equals(failure.code)
+                || (matches.isEmpty() && shouldRetrySearch(failure)))) {
+            if (previous != null) rejected.add(previous.mid);
+            Candidate album = albumCandidate(track, api, rejected);
+            if (album != null) return streams(album, uin, guid, api);
         }
         if (failure != null) throw failure;
         throw new ResolveException("match_not_found", "no_verified_recording");
@@ -882,11 +965,28 @@ public final class QQSource {
             public JSONArray search(String query) throws Exception {
                 return searchRaw(query, 1, 10, cookie);
             }
+            public JSONArray albums(String name) throws Exception {
+                JSONObject box = getJson("https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?format=json&key="
+                        + URLEncoder.encode(name, "UTF-8"), "");
+                int code = box.getInt("code");
+                if (code != 0) throw apiError(code, "");
+                return box.getJSONObject("data").getJSONObject("album").getJSONArray("itemlist");
+            }
+            public JSONArray albumTracks(String mid) throws Exception {
+                JSONObject params = new JSONObject().put("albumMid", mid).put("begin", 0).put("num", 500).put("order", 2);
+                JSONObject data = request("music.musichallAlbum.AlbumSongList", "GetAlbumSongList", params, "");
+                JSONArray songs = data.getJSONArray("songList");
+                if (songs.length() != data.getInt("totalNum")) throw new ResolveException("stream_unavailable", "partial_album");
+                return songs;
+            }
             public JSONObject detail(String mid) throws Exception {
                 return songDetail(mid, cookie);
             }
             public JSONObject neteaseDetail(String id) throws Exception {
                 return MusicApi.get(appContext).neteaseDetail(id);
+            }
+            public JSONObject neteaseArtist(String id) throws Exception {
+                return MusicApi.get(appContext).neteaseArtist(id);
             }
             public JSONObject vkey(JSONObject params) throws Exception {
                 return request("vkey.GetVkeyServer", "CgiGetVkey", params, cookie);

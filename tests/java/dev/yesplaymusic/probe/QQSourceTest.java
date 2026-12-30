@@ -34,6 +34,8 @@ final class QQSourceTest {
         requestedVersionEvidence();
         matchedReleaseMetadata();
         albumRecordings();
+        missingAlbumTracks();
+        albumAfterUnavailableSingle();
         translatedRecordings();
         cachedAndNative();
         vkeyAndHosts();
@@ -357,6 +359,106 @@ final class QQSourceTest {
                             && api.requests.size() == 1,
                     "QQ version 15 permits the explicit album recording but not a remix: " + title);
         }
+    }
+
+    private static void missingAlbumTracks() throws Exception {
+        for (boolean duet : new boolean[]{false, true}) {
+            String title = duet ? "Flashing Lights" : "POWER";
+            String album = duet ? "Graduation" : "My Beautiful Dark Twisted Fantasy";
+            String credit = duet ? "Kanye West / Dwele" : "Kanye West";
+            int ms = duet ? 237506 : 292093, number = duet ? 9 : 3;
+            String day = duet ? "2007-09-11" : "2010-11-22";
+            Track wanted = Track.fromJson(new JSONObject().put("id", "101").put("artist", credit)
+                    .put("title", title).put("album", album).put("duration", ms));
+            JSONArray artists = new JSONArray().put(new JSONObject().put("id", 12).put("name", "Kanye West"));
+            if (duet) artists.put(new JSONObject().put("id", 13).put("name", "Dwele"));
+            Fake api = new Fake();
+            api.neteaseDetails.put("101", new JSONObject().put("id", 101).put("name", title).put("no", number)
+                    .put("duration", ms).put("artists", artists).put("album", new JSONObject().put("name", album)
+                            .put("publishTime", java.time.Instant.parse(day + "T00:00:00Z").toEpochMilli())));
+            api.artist = new JSONObject().put("id", 12).put("name", "Kanye West").put("alias", new JSONArray().put("ye"));
+            api.albums.put(new JSONObject().put("mid", "edition").put("name", album + " (Exclusive Edition)"))
+                    .put(new JSONObject().put("mid", "album").put("name", album + " (Explicit)"));
+            String[] singers = duet ? new String[]{"Ye (侃爷)", "Dwele"} : new String[]{"Ye (侃爷)"};
+            JSONObject original = song("original", "master", title + " (Explicit)", singers, album + " (Explicit)", ms / 1000)
+                    .put("version", 15).put("index_album", number);
+            original.getJSONObject("album").put("mid", "album").put("time_public", day);
+            api.albumSongs.put(new JSONObject().put("songInfo", original));
+            api.results.put(title + " - " + credit, new JSONArray()
+                    .put(song("namesake", "file", title, "Other Artist", "Other Album", ms / 1000))
+                    .put(song("single", "file", title, singers, title, ms / 1000)));
+            JSONObject selected = QQSource.lookupAttempts(wanted, api, "0").get(0);
+            that("original".equals(selected.getString("qqMid")) && "master".equals(selected.getString("mediaMid"))
+                            && selected.getBoolean("verified") && api.requests.size() == 1
+                            && api.albumCalls.equals(Collections.singletonList("album")),
+                    "recover the actual album recording after misleading song hits: " + title);
+            api.requests.clear();
+            api.searchFailure = new QQSource.ResolveException("stream_unavailable", "2001");
+            that("original".equals(QQSource.lookupAttempts(wanted, api, "0").get(0).getString("qqMid")),
+                    "a persistent search failure can use independent album evidence");
+            api.searchFailure = null;
+            Track replay = wanted.withVerifiedQqMid("original", "master");
+            api.details.put("original", original);
+            that("verified_cache".equals(QQSource.lookupAttempts(replay, api, "0").get(0).getString("matchReason")),
+                    "replaying a renamed artist rechecks the album identity");
+            api.requests.clear();
+            for (JSONObject wrong : Arrays.asList(
+                    new JSONObject(original.toString()).put("version", 3),
+                    new JSONObject(original.toString()).put("title", title + " (Remix|Explicit)"),
+                    new JSONObject(original.toString()).put("interval", 30),
+                    new JSONObject(original.toString()).put("index_album", number + 1),
+                    new JSONObject(original.toString()).put("album", new JSONObject(original.getJSONObject("album").toString())
+                            .put("time_public", "2000-01-01")),
+                    new JSONObject(original.toString()).put("album", new JSONObject(original.getJSONObject("album").toString())
+                            .put("mid", "another")),
+                    new JSONObject(original.toString()).put("singer", new JSONArray()
+                            .put(new JSONObject().put("name", "Other Artist")).put(new JSONObject().put("name", "Ye"))))) {
+                api.albumSongs.getJSONObject(0).put("songInfo", wrong);
+                expectError(wanted, api, "0", "match_not_found", null);
+            }
+            api.albumSongs.getJSONObject(0).put("songInfo", original);
+            api.details.put("original", new JSONObject(original.toString()).put("singer", new JSONArray()
+                    .put(new JSONObject().put("name", "Other Artist")).put(new JSONObject().put("name", "Ye"))));
+            expectError(replay, api, "0", "match_not_found", null);
+            that(api.invalid.equals(Collections.singletonList("original")), "a guest credit cannot confirm a cached lead");
+            api.artist.put("id", 13);
+            expectError(wanted, api, "0", "match_not_found", null);
+            api.artist.put("id", 12);
+            api.albumSongs.put(new JSONObject().put("songInfo", new JSONObject(original.toString()).put("mid", "duplicate")));
+            expectError(wanted, api, "0", "match_not_found", null);
+            api.searchFailure = new QQSource.ResolveException("stream_unavailable", "2001");
+            expectError(wanted, api, "0", "stream_unavailable", "2001");
+            that(api.requests.isEmpty(), "no grant for conflicting or ambiguous album evidence");
+        }
+    }
+
+    private static void albumAfterUnavailableSingle() throws Exception {
+        Fake api = new Fake();
+        JSONObject single = song("single", "file", "Song", "Artist", "Single", 200);
+        api.results.put("Song - Artist", new JSONArray().put(single));
+        api.details.put("single", single);
+        api.albums.put(new JSONObject().put("mid", "album").put("name", "Album"));
+        api.neteaseDetails.put("99", new JSONObject().put("id", 99).put("name", "Song").put("no", 31)
+                .put("artists", new JSONArray().put(new JSONObject().put("name", "Artist"))).put("duration", 200000)
+                .put("album", new JSONObject().put("name", "Album").put("publishTime", 1278000000000L)));
+        JSONObject studio = song("studio", "master", "Song", "Artist", "Album", 200)
+                .put("version", 0).put("index_album", 31);
+        studio.getJSONObject("album").put("mid", "album").put("time_public", "2010-07-02");
+        for (int i = 1; i <= 31; i++) {
+            api.albumSongs.put(new JSONObject().put("songInfo", new JSONObject(studio.toString()).put("index_album", i)));
+        }
+        that("single".equals(QQSource.lookupAttempts(single(), api, "0").get(0).getString("qqMid"))
+                && api.albumCalls.isEmpty(), "a successful lookup does not probe albums");
+        api.noPurl.add("single");
+        for (Track track : Arrays.asList(single(), single().withVerifiedQqMid("single", "file"))) {
+            api.requests.clear();
+            that("studio".equals(QQSource.lookupAttempts(track, api, "0").get(0).getString("qqMid"))
+                    && api.requests.size() == 2, "the original album can play when a single has no grant");
+        }
+        api.albumCalls.clear();
+        api.searchFailure = new QQSource.ResolveException("qq_auth_expired", "104009");
+        expectError(single(), api, "0", "qq_auth_expired", "104009");
+        that(api.albumCalls.isEmpty(), "account failures do not trigger album lookup");
     }
 
     private static void filterResults() throws Exception {
@@ -1063,6 +1165,10 @@ final class QQSourceTest {
         final Map<String, JSONArray> results = new LinkedHashMap<>();
         final Map<String, JSONObject> details = new LinkedHashMap<>();
         final Map<String, JSONObject> neteaseDetails = new LinkedHashMap<>();
+        final JSONArray albums = new JSONArray(), albumSongs = new JSONArray();
+        final List<String> albumCalls = new ArrayList<>();
+        JSONObject artist;
+        QQSource.ResolveException searchFailure;
         final List<String> queries = new ArrayList<>(), detailCalls = new ArrayList<>(), noPurl = new ArrayList<>();
         final List<JSONObject> requests = new ArrayList<>();
         final List<String> invalid = new ArrayList<>();
@@ -1072,14 +1178,18 @@ final class QQSourceTest {
         String purlOverride;
         JSONObject flacRow;
 
-        public JSONArray search(String query) {
+        public JSONArray search(String query) throws QQSource.ResolveException {
             queries.add(query);
+            if (searchFailure != null) throw searchFailure;
             if (interruptSearch) Thread.currentThread().interrupt();
             return results.getOrDefault(query, new JSONArray());
         }
         public void invalidMatch(String mid) { invalid.add(mid); }
         public JSONObject detail(String mid) { detailCalls.add(mid); return details.get(mid); }
         public JSONObject neteaseDetail(String id) { return neteaseDetails.get(id); }
+        public JSONObject neteaseArtist(String id) { return artist; }
+        public JSONArray albums(String name) { return albums; }
+        public JSONArray albumTracks(String mid) { albumCalls.add(mid); return albumSongs; }
         public JSONObject vkey(JSONObject params) throws Exception {
             requests.add(new JSONObject(params.toString()));
             String mid = params.getJSONArray("songmid").getString(0);

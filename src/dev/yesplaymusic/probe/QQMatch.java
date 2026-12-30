@@ -160,7 +160,11 @@ public final class QQMatch {
         }
 
         boolean matchesDetail(Song detail) {
-            return name.equals(detail.name) && tags.equals(detail.tags) && sameLead(detail)
+            return sameLead(detail) && sameAlbumTrack(detail);
+        }
+
+        boolean sameAlbumTrack(Song detail) {
+            return name.equals(detail.name) && tags.equals(detail.tags)
                     && release.equals(detail.release) && !conflictsWith(detail)
                     && duration / 1000 == detail.duration / 1000;
         }
