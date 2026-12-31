@@ -40,7 +40,7 @@ final class AppUpdater {
     private final Activity activity;
     private final ExecutorService requests;
     private final BooleanSupplier dark;
-    private boolean checked, resumed, awaitingPermission;
+    private boolean checked, manualCheck, resumed, awaitingPermission;
     private CompletableFuture<AppRelease> checking;
     private Runnable pending;
     private AlertDialog dialog;
@@ -52,10 +52,15 @@ final class AppUpdater {
     }
 
     void checkOnce() {
-        if (!checked) check();
+        if (!checked) startCheck();
     }
 
     CompletableFuture<AppRelease> check() {
+        manualCheck = true;
+        return startCheck();
+    }
+
+    private CompletableFuture<AppRelease> startCheck() {
         if (checking != null) return checking;
         checked = true;
         CompletableFuture<AppRelease> result = new CompletableFuture<>();
@@ -68,7 +73,14 @@ final class AppUpdater {
                     checking = null;
                     result.complete(release);
                     if (release != null) {
-                        pending = () -> offer(installed, release);
+                        Signature[] signers = signatures(installed);
+                        if (signers == null || signers.length == 0) {
+                            pending = () -> error("无法读取当前应用签名，已停止更新。");
+                        } else if (signers.length == 1 && AppRelease.isReleaseCertificate(signers[0].toByteArray())) {
+                            pending = () -> offer(installed, release);
+                        } else if (manualCheck) {
+                            pending = () -> error("当前安装包与正式版签名不同，请使用原签名的安装包覆盖更新。请勿直接卸载，以免丢失本地数据。");
+                        }
                         showPending();
                     }
                 });

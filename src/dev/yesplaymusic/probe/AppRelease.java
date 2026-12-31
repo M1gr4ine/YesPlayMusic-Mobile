@@ -27,6 +27,8 @@ import java.util.function.IntConsumer;
  */
 final class AppRelease {
     private static final String REPO = "M1gr4ine/YesPlayMusic-Mobile";
+    private static final String RELEASE_CERT_SHA256 =
+            "50afa37c0a03640052904db80b28594ab70c677b510367d131513c1eb1aa2759";
     private static final String VERSION = "[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}";
 
     final String version;
@@ -122,13 +124,21 @@ final class AppRelease {
         }
     }
 
-    void copyApk(InputStream input, OutputStream output, IntConsumer progress) throws IOException {
-        MessageDigest sha256;
+    private static MessageDigest sha256() {
         try {
-            sha256 = MessageDigest.getInstance("SHA-256");
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException error) {
             throw new AssertionError(error);
         }
+    }
+
+    static boolean isReleaseCertificate(byte[] certificate) {
+        return RELEASE_CERT_SHA256.equals(String.format(Locale.ROOT, "%064x",
+                new BigInteger(1, sha256().digest(certificate))));
+    }
+
+    void copyApk(InputStream input, OutputStream output, IntConsumer progress) throws IOException {
+        MessageDigest sha256 = sha256();
         byte[] buffer = new byte[16384];
         long total = 0;
         int n, lastPercent = 0;

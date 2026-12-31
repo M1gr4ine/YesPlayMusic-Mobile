@@ -95,6 +95,8 @@
 
 ## 安装与更新
 
+应用内更新仅适用于与 GitHub 正式版签名一致的安装包。自行构建或测试版请使用原签名密钥构建新版并覆盖安装。卸载会清除本地应用数据。
+
 支持 Android 8.0 及以上系统。可从 [GitHub Releases](https://github.com/M1gr4ine/YesPlayMusic-Mobile/releases/latest) 下载安装 APK，或按下方步骤从当前源码自行构建。应用启动时会自动检查更新，也可在「账号与设置」的「软件更新」里手动点「检查更新」。
 
 ## 构建与测试
